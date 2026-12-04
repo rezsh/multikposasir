@@ -19,6 +19,6 @@ COPY database/ ./database/
 COPY --from=frontend-builder /app/dist ./dist
 
 VOLUME ["/app/database", "/app/cert", "/app/profile_img"]
-EXPOSE 80 443 3000 10000
+EXPOSE 3000
 
 CMD ["bun", "run", "index.ts"]
