@@ -61,6 +61,58 @@ function resolve_db_type(): string {
     return "";
 }
 
+function parse_postgres_url(rawUrl: string): Record<string, any> {
+    let cleaned = rawUrl.trim();
+    if (
+        (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+        (cleaned.startsWith("'") && cleaned.endsWith("'"))
+    ) {
+        cleaned = cleaned.slice(1, -1).trim();
+    }
+
+    if (cleaned.includes("[YOUR-PASSWORD]")) {
+        throw new Error(
+            "DATABASE_URL still contains [YOUR-PASSWORD]. Replace [YOUR-PASSWORD] (including []) with your actual Supabase database password."
+        );
+    }
+
+    if (/^https?:\/\//i.test(cleaned)) {
+        throw new Error(
+            "DATABASE_URL must be a PostgreSQL connection string (postgresql://...), not the HTTP Project URL."
+        );
+    }
+
+    // Parse with standard URL first; if unencoded password characters (#, ?, /, @, space)
+    // break URL parsing, extract components around the last '@' before host:port/db.
+    try {
+        const parsed = new URL(cleaned);
+        if (
+            (parsed.protocol === "postgres:" || parsed.protocol === "postgresql:") &&
+            !parsed.hash &&
+            Boolean(parsed.hostname)
+        ) {
+            return { connectionString: cleaned };
+        }
+    } catch {}
+
+    const match = /^postgres(?:ql)?:\/\/([^:]+):(.*)@(\[[^\]]+\]|[^:@/?#]+)(?::(\d+))?(?:\/([^?#]*))?(?:\?.*)?$/i.exec(cleaned);
+    if (match) {
+        const [, rawUser, rawPassword, host, portStr, rawDb] = match;
+        const safeDecode = (v: string) => {
+            try { return decodeURIComponent(v); } catch { return v; }
+        };
+        return {
+            user: safeDecode(rawUser),
+            password: safeDecode(rawPassword),
+            host,
+            port: portStr ? Number(portStr) : 5432,
+            database: safeDecode(rawDb || "postgres"),
+        };
+    }
+
+    return { connectionString: cleaned };
+}
+
 function check_env_file() {
     const dbType = resolve_db_type();
     if (!dbType) return false;
@@ -396,11 +448,11 @@ async function prepare() {
                 sslMode === "no-verify" ||
                 (sslMode !== "false" && (
                     is_truthy(Bun.env.RENDER) ||
-                    Boolean(connectionString && /sslmode=|\.render\.com|\.neon\.tech|\.supabase\.co/i.test(connectionString))
+                    Boolean(connectionString && /sslmode=|\.render\.com|\.neon\.tech|\.supabase\.co(m)?/i.test(connectionString))
                 ));
 
             const poolConfig: any = connectionString
-                ? { connectionString }
+                ? parse_postgres_url(connectionString)
                 : {
                     host: Bun.env.POSTGRES_HOST || Bun.env.POSTGRESQL_HOST,
                     port: Number(Bun.env.POSTGRES_PORT || Bun.env.POSTGRESQL_PORT || 5432),
