@@ -60,8 +60,17 @@ function with_cors(res: Response, req: Request): Response {
 
 export function main() {
     init_global();
-    const protocol = Bun.env.APP_USE_TLS ? "HTTPS" : "HTTP";
-    console.log(`[LOG] ${protocol} Server running in port ${Bun.env.APP_LISTEN_PORT}`);
+    const useTls =
+        (Bun.env.APP_USE_TLS === "1" || Bun.env.APP_USE_TLS?.toLowerCase() === "true") &&
+        Boolean(Bun.env.TLS_KEY_PATH) &&
+        Boolean(Bun.env.TLS_CERT_PATH);
+    const listenPort = Number(
+        (Bun.env.RENDER === "true"
+            ? (Bun.env.PORT || Bun.env.APP_LISTEN_PORT)
+            : (Bun.env.APP_LISTEN_PORT || Bun.env.PORT)) || 3000
+    );
+    const protocol = useTls ? "HTTPS" : "HTTP";
+    console.log(`[LOG] ${protocol} Server running in port ${listenPort}`);
 
     const fetch_handler = async (req: Request, server: any) => {
         const origin = req.headers.get("origin") || "*";
@@ -82,7 +91,13 @@ export function main() {
 
         const url = new URL(req.url);
         url.pathname = decodeURIComponent(url.pathname);
-        const remote_ip = server.requestIP(req)?.address;
+
+        if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/healthz") {
+            return new Response(req.method === "HEAD" ? null : "ok", { status: 200 });
+        }
+
+        const forwardedIp = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+        const remote_ip = forwardedIp || server.requestIP(req)?.address;
         if (!remote_ip) return new Response(null, { status: 400 });
 
         const cookies = parse_cookie(req.headers.get("cookie") as string);
@@ -253,12 +268,12 @@ export function main() {
         return with_cors(new Response("Bad Request", { status: 400 }), req);
     };
 
-    if (Bun.env.APP_USE_TLS && Bun.env.TLS_KEY_PATH !== undefined && Bun.env.TLS_CERT_PATH !== undefined) {
+    if (useTls) {
         bun_serve = Bun.serve({
-            port: Bun.env.APP_LISTEN_PORT,
+            port: listenPort,
             tls: {
-                key: Bun.file(Bun.env.TLS_KEY_PATH),
-                cert: Bun.file(Bun.env.TLS_CERT_PATH)
+                key: Bun.file(Bun.env.TLS_KEY_PATH!),
+                cert: Bun.file(Bun.env.TLS_CERT_PATH!)
             },
             fetch: fetch_handler,
             error(err: Error) {
@@ -283,14 +298,14 @@ export function main() {
                 }
 
                 url.protocol = "https:";
-                url.port = String(Bun.env.APP_LISTEN_PORT);
+                url.port = String(listenPort);
 
                 return Response.redirect(url.toString(), 302);
             }
         });
     } else {
         bun_serve = Bun.serve({
-            port: Bun.env.APP_LISTEN_PORT,
+            port: listenPort,
             fetch: fetch_handler,
             error(err: Error) {
                 console.log(err);

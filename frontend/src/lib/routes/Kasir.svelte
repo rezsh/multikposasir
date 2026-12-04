@@ -162,6 +162,19 @@
     });
   });
 
+  let lastTokoVersion = auth.tokoVersion;
+  $effect(() => {
+    const v = auth.tokoVersion;
+    if (v !== lastTokoVersion) {
+      lastTokoVersion = v;
+      searchQuery = '';
+      searchResults = [];
+      searchModalOpen = false;
+      checkReceiptSetting();
+      focusSearchInput();
+    }
+  });
+
   onDestroy(() => {
     if (sseUnsub) sseUnsub();
   });

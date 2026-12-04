@@ -16,6 +16,7 @@
 import { eq } from "drizzle-orm";
 import { global } from "../../global";
 import { check_sql_is_duplicate_error } from "../../utils/utils";
+import { get_admin_tokens } from "../../utils/toko_scope";
 
 export default async function(req: Request, token: string) {
     const user_info = await global.user_sessions.get(token);
@@ -56,8 +57,8 @@ export default async function(req: Request, token: string) {
         return new Response("Internal Server Error", { status: 500 });
     }
     
-    for (const token of await global.user_sessions.get_ids_by_roleid(1)) {
-        global.sse_clients.send(token, JSON.stringify({
+    for (const adminToken of await get_admin_tokens()) {
+        global.sse_clients.send(adminToken, JSON.stringify({
             type: 1,
             code: "REFRESH_RP"
         }))

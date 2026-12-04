@@ -16,20 +16,21 @@
 import { user_session_interface } from "../../user_session/user_session";
 import { global } from "../../global";
 import { eq, and } from "drizzle-orm";
+import { get_user_toko_context } from "../../utils/toko_scope";
 
 export default async function(req: Request, url: URL, user_info: user_session_interface) {
-    const db = global.database;
-    const { roles, barang_masuk, barang } = global.schema;
-    const [res_role] = await db.select({ permission_level: roles.permission_level }).from(roles).where(eq(roles.id, user_info.role_id)).limit(1);
-    if (!res_role) return new Response("Internal Server Error", {status: 500});
+    const { ctx, error } = await get_user_toko_context(user_info);
+    if (error || !ctx) return error || new Response("0", { status: 403 });
 
     if (!(
-        res_role.permission_level & (
+        ctx.permission_level & (
             global.permissions.ADMINISTRATOR |
             global.permissions.MANAGE_BARANG
         )
     )) return new Response("0", {status: 403});
 
+    const db = global.database;
+    const { barang_masuk, barang } = global.schema;
     const user_input = url.searchParams;
 
     const tanggal_key = Number(user_input.get("tanggal_key"));
@@ -50,7 +51,7 @@ export default async function(req: Request, url: URL, user_info: user_session_in
             })
             .from(barang_masuk)
             .innerJoin(barang, eq(barang.id, barang_masuk.barang_id))
-            .where(and(eq(barang_masuk.id, id), eq(barang_masuk.tanggal_key, tanggal_key)))
+            .where(and(eq(barang_masuk.id, id), eq(barang_masuk.tanggal_key, tanggal_key), eq(barang_masuk.toko_id, ctx.active_toko_id)))
             .limit(1)
         .then((r: any) => r[0]);
     } else {
@@ -63,7 +64,7 @@ export default async function(req: Request, url: URL, user_info: user_session_in
             })
             .from(barang_masuk)
             .innerJoin(barang, eq(barang.id, barang_masuk.barang_id))
-        .where(eq(barang_masuk.tanggal_key, tanggal_key));
+        .where(and(eq(barang_masuk.tanggal_key, tanggal_key), eq(barang_masuk.toko_id, ctx.active_toko_id)));
     }
 
     return new Response(JSON.stringify(res), {status: 200});

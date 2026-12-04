@@ -8,6 +8,7 @@
   import { toast } from '../../stores/toast.svelte';
   import { confirmDialog } from '../../stores/dialog.svelte';
   import { router } from '../../stores/router.svelte';
+  import { auth } from '../../stores/auth.svelte';
   import { sse } from '../../stores/sse.svelte';
   import Button from '../../components/ui/Button.svelte';
   import Input from '../../components/ui/Input.svelte';
@@ -221,6 +222,15 @@
 
   onDestroy(() => {
     if (unsubscribeSse) unsubscribeSse();
+  });
+
+  let lastTokoVersion = auth.tokoVersion;
+  $effect(() => {
+    const v = auth.tokoVersion;
+    if (v !== lastTokoVersion) {
+      lastTokoVersion = v;
+      loadData();
+    }
   });
 
   // Filtered & Sorted Categories

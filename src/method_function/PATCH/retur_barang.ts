@@ -15,23 +15,17 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import { global } from "../../global";
+import { authorize_toko_request } from "../../utils/toko_scope";
 
 export default async function(req: Request, token: string) {
-    const user_info = await global.user_sessions.get(token);
-    if (!token || !user_info) return new Response("Unauthorized", {status: 401});
+    const { ctx, error } = await authorize_toko_request(
+        token,
+        global.permissions.ADMINISTRATOR | global.permissions.MANAGE_PEMBUKUAN | global.permissions.MANAGE_BARANG
+    );
+    if (error || !ctx) return error || new Response("0", { status: 403 });
 
     const db = global.database;
-    const { roles, retur_barang, barang } = global.schema;
-    const res_role = await db.select({ permission_level: roles.permission_level }).from(roles).where(eq(roles.id, user_info.role_id)).limit(1).then((r: any) => r[0]);
-    if (!res_role) return new Response("Internal Server Error", {status: 500});
-
-    if (!(
-        res_role.permission_level & (
-            global.permissions.ADMINISTRATOR |
-            global.permissions.MANAGE_PEMBUKUAN
-        )
-    )) return new Response("0", {status: 403});
-
+    const { retur_barang, barang } = global.schema;
     const user_input = new URLSearchParams(await req.text());
 
     const id = Number(user_input.get("id"));
@@ -50,7 +44,7 @@ export default async function(req: Request, token: string) {
 
     const res = await db.select({ jumlah_barang: retur_barang.jumlah_barang, barang_id: retur_barang.barang_id })
         .from(retur_barang)
-        .where(and(eq(retur_barang.id, id), eq(retur_barang.tanggal_key, tanggal_key)))
+        .where(and(eq(retur_barang.id, id), eq(retur_barang.tanggal_key, tanggal_key), eq(retur_barang.toko_id, ctx.active_toko_id)))
         .limit(1)
     .then((r: any) => r[0]);
 
@@ -67,7 +61,7 @@ export default async function(req: Request, token: string) {
                     jumlah_barang,
                     modified_ms: now
                 })
-                .where(and(eq(retur_barang.id, id), eq(retur_barang.tanggal_key, tanggal_key)))
+                .where(and(eq(retur_barang.id, id), eq(retur_barang.tanggal_key, tanggal_key), eq(retur_barang.toko_id, ctx.active_toko_id)))
             .execute();
 
             await trx
@@ -75,7 +69,7 @@ export default async function(req: Request, token: string) {
                 .set({
                     stok_barang: sql`${barang.stok_barang} + ${res.jumlah_barang - jumlah_barang}`
                 })
-                .where(eq(barang.id, res.barang_id))
+                .where(and(eq(barang.id, res.barang_id), eq(barang.toko_id, ctx.active_toko_id)))
             .execute();
 
             return (await trx.select({ stok_barang: barang.stok_barang }).from(barang).where(eq(barang.id, res.barang_id)).limit(1).then((r: any) => r[0]))?.stok_barang;
@@ -85,7 +79,7 @@ export default async function(req: Request, token: string) {
         return new Response("Internal Server Error", {status: 500});
     }
 
-    global.sse_clients.broadcast(JSON.stringify({
+    global.sse_clients.broadcast_toko(ctx.active_toko_id, JSON.stringify({
         type: 7,
         code: "UPDATE_RETUR_BARANG",
         data: {
@@ -96,7 +90,7 @@ export default async function(req: Request, token: string) {
             modified_ms: now
         }
     }));
-    global.sse_clients.broadcast(JSON.stringify({
+    global.sse_clients.broadcast_toko(ctx.active_toko_id, JSON.stringify({
         type: 2,
         code: "UPDATE_BARANG",
         data: {

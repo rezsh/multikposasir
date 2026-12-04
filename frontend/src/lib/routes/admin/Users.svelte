@@ -5,7 +5,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { api } from '../../api/api';
-  import { auth } from '../../stores/auth.svelte';
+  import { auth, Permissions } from '../../stores/auth.svelte';
   import { toast } from '../../stores/toast.svelte';
   import { confirmDialog } from '../../stores/dialog.svelte';
   import { sse } from '../../stores/sse.svelte';
@@ -38,7 +38,8 @@
     ShieldCheck,
     ArrowUpDown,
     ArrowUp,
-    ArrowDown
+    ArrowDown,
+    Store
   } from 'lucide-svelte';
 
   export interface UserItem {
@@ -49,6 +50,14 @@
     profile_img: string | null;
     created_ms: number;
     modified_ms: number;
+    toko_ids?: number[];
+    toko_names?: string[];
+  }
+
+  export interface TokoOption {
+    id: number;
+    nama: string;
+    is_active: number;
   }
 
   export interface RoleItem {
@@ -61,6 +70,7 @@
 
   let userList = $state<UserItem[]>([]);
   let roleList = $state<RoleItem[]>([]);
+  let tokoList = $state<TokoOption[]>([]);
   let loading = $state(true);
   let searchQuery = $state('');
   let selectedRoleFilter = $state<number | 'all'>('all');
@@ -71,6 +81,7 @@
   let formFullName = $state('');
   let formPassword = $state('');
   let formRoleId = $state<number | null>(null);
+  let formTokoIds = $state<number[]>([]);
   let showPassword = $state(false);
   let isSubmittingAdd = $state(false);
   let addErrorMessage = $state<string | null>(null);
@@ -81,6 +92,7 @@
   let editUsername = $state('');
   let editFullName = $state('');
   let editRoleId = $state<number | null>(null);
+  let editTokoIds = $state<number[]>([]);
   let editNewPassword = $state('');
   let showEditPassword = $state(false);
   let isSubmittingEdit = $state(false);
@@ -98,16 +110,28 @@
     return map;
   });
 
+  function isRoleAdmin(roleId: number | null): boolean {
+    if (!roleId) return false;
+    const r = roleMap().get(roleId);
+    return !!r && (Number(r.permission_level) & Permissions.ADMINISTRATOR) !== 0;
+  }
+
+  function toggleTokoSelection(list: number[], tokoId: number): number[] {
+    return list.includes(tokoId) ? list.filter((id) => id !== tokoId) : [...list, tokoId];
+  }
+
   async function fetchData() {
     loading = true;
     try {
-      const [usersRes, rolesRes] = await Promise.all([
+      const [usersRes, rolesRes, tokoRes] = await Promise.all([
         api.get<UserItem[]>('/api/users'),
         api.get<RoleItem[]>('/api/roles'),
+        api.get<{ stores: TokoOption[] }>('/api/toko?manage=1'),
       ]);
 
       userList = Array.isArray(usersRes) ? usersRes : [];
       roleList = Array.isArray(rolesRes) ? rolesRes : [];
+      tokoList = Array.isArray(tokoRes?.stores) ? tokoRes.stores.filter((s) => Number(s.is_active) === 1) : [];
 
       if (!formRoleId && roleList.length > 0) {
         // Default to first non-admin role if possible
@@ -126,10 +150,12 @@
   let fullNameError = $state<string | null>(null);
   let passwordError = $state<string | null>(null);
   let roleError = $state<string | null>(null);
+  let tokoError = $state<string | null>(null);
   let editUsernameError = $state<string | null>(null);
   let editFullNameError = $state<string | null>(null);
   let editPasswordError = $state<string | null>(null);
   let editRoleError = $state<string | null>(null);
+  let editTokoError = $state<string | null>(null);
 
   function openAddModal() {
     formUsername = '';
@@ -141,10 +167,12 @@
     fullNameError = null;
     passwordError = null;
     roleError = null;
+    tokoError = null;
     if (roleList.length > 0) {
       const staffRole = roleList.find(r => r.id !== 1) || roleList[0];
       formRoleId = staffRole.id;
     }
+    formTokoIds = auth.activeTokoId ? [auth.activeTokoId] : tokoList.length > 0 ? [tokoList[0].id] : [];
     isAddModalOpen = true;
   }
 
@@ -155,6 +183,7 @@
     fullNameError = null;
     passwordError = null;
     roleError = null;
+    tokoError = null;
 
     const u = formUsername.trim().toLowerCase();
     const fn = formFullName.trim();
@@ -188,6 +217,11 @@
       hasError = true;
     }
 
+    if (!isRoleAdmin(formRoleId) && formTokoIds.length === 0) {
+      tokoError = 'Pilih minimal 1 toko untuk pengguna ini.';
+      hasError = true;
+    }
+
     if (hasError) return;
 
     isSubmittingAdd = true;
@@ -197,6 +231,7 @@
         full_name: fn,
         password: p,
         role_id: String(formRoleId),
+        toko_ids: formTokoIds.join(','),
       });
 
       await api.post('/api/user', params);
@@ -208,6 +243,8 @@
         usernameError = 'Username tersebut sudah terdaftar. Gunakan username lain.';
       } else if (err.status === 403 && err.message === '0') {
         addErrorMessage = 'Anda tidak memiliki hak akses Administrator.';
+      } else if (err.status === 400 && err.message === '2') {
+        tokoError = 'Pilih minimal 1 toko untuk pengguna ini.';
       } else {
         addErrorMessage = err.message || 'Gagal menambahkan pengguna.';
       }
@@ -221,6 +258,7 @@
     editUsername = user.username;
     editFullName = user.full_name;
     editRoleId = user.role_id;
+    editTokoIds = Array.isArray(user.toko_ids) ? [...user.toko_ids] : [];
     editNewPassword = '';
     showEditPassword = false;
     editErrorMessage = null;
@@ -228,6 +266,7 @@
     editFullNameError = null;
     editPasswordError = null;
     editRoleError = null;
+    editTokoError = null;
     isEditModalOpen = true;
   }
 
@@ -239,6 +278,7 @@
     editFullNameError = null;
     editPasswordError = null;
     editRoleError = null;
+    editTokoError = null;
 
     const u = editUsername.trim().toLowerCase();
     const fn = editFullName.trim();
@@ -269,6 +309,11 @@
       hasError = true;
     }
 
+    if (!isRoleAdmin(editRoleId) && editTokoIds.length === 0) {
+      editTokoError = 'Pilih minimal 1 toko untuk pengguna ini.';
+      hasError = true;
+    }
+
     if (hasError) return;
 
     isSubmittingEdit = true;
@@ -278,6 +323,7 @@
         new_username: u,
         new_full_name: fn,
         new_role_id: String(editRoleId),
+        toko_ids: editTokoIds.join(','),
       });
 
       if (p) {
@@ -295,6 +341,8 @@
         editErrorMessage = 'Akun Administrator default (ID 1) diproteksi dan tidak dapat diubah di sini.';
       } else if (err.status === 403 && err.message === '3') {
         editErrorMessage = 'Username tersebut sudah terpakai oleh pengguna lain.';
+      } else if (err.status === 400 && err.message === '4') {
+        editTokoError = 'Pilih minimal 1 toko untuk pengguna ini.';
       } else {
         editErrorMessage = err.message || 'Gagal memperbarui data pengguna.';
       }
@@ -401,7 +449,7 @@
   onMount(() => {
     fetchData();
     sseUnsub = sse.subscribe((event) => {
-      if (event?.code === 'REFRESH_USERS') {
+      if (event?.code === 'REFRESH_USERS' || event?.code === 'REFRESH_TOKO') {
         fetchData();
       }
     });
@@ -527,6 +575,7 @@
                 {/if}
               </button>
             </th>
+            <th class="py-2.5 px-3 text-center">Akses Toko</th>
             <th class="py-2.5 px-3 text-center">
               <button
                 type="button"
@@ -555,7 +604,8 @@
             {#each Array(4) as _}
               <tr>
                 <td class="py-2.5 px-3 text-center"><Skeleton class="h-4 w-8 mx-auto" /></td>
-                <td class="py-2.5 px-3"><Skeleton class="h-4 w-48" /></td>
+                <td class="py-2.5 px-3 text-center"><Skeleton class="h-4 w-40 mx-auto" /></td>
+                <td class="py-2.5 px-3 text-center"><Skeleton class="h-4 w-24 mx-auto" /></td>
                 <td class="py-2.5 px-3 text-center"><Skeleton class="h-4 w-24 mx-auto" /></td>
                 <td class="py-2.5 px-3 text-center"><Skeleton class="h-4 w-32 mx-auto" /></td>
                 <td class="py-2.5 px-3 text-center"><Skeleton class="h-7 w-20 mx-auto" /></td>
@@ -563,7 +613,7 @@
             {/each}
           {:else if paginatedUsers.length === 0}
             <tr>
-              <td colspan="5" class="py-12 text-center text-neutral-500">
+              <td colspan="6" class="py-12 text-center text-neutral-500">
                 <div class="flex flex-col items-center justify-center gap-2">
                   <Users class="w-8 h-8 text-neutral-400 opacity-60" />
                   <p class="font-medium text-xs">Tidak ada data pengguna ditemukan.</p>
@@ -593,7 +643,7 @@
                 <td class="py-2.5 px-3 text-center">
                   <div class="flex items-center justify-center gap-2.5">
                     <Avatar src={user.profile_img} name={user.full_name || user.username} size="md" />
-                    <div>
+                    <div class="text-left min-w-0">
                       <div class="flex items-center gap-1.5">
                         <span class="font-medium text-neutral-900 dark:text-neutral-100">
                           {user.full_name}
@@ -617,6 +667,21 @@
                       {roleObj?.name || `Role #${user.role_id}`}
                     </span>
                   </div>
+                </td>
+
+                <!-- Assigned Stores -->
+                <td class="py-2.5 px-3 text-center">
+                  {#if isRoleAdmin(user.role_id)}
+                    <Badge variant="info" size="sm">Semua Toko</Badge>
+                  {:else if user.toko_names && user.toko_names.length > 0}
+                    <div class="flex flex-wrap items-center justify-center gap-1">
+                      {#each user.toko_names as tname}
+                        <Badge variant="neutral" size="sm">{tname}</Badge>
+                      {/each}
+                    </div>
+                  {:else}
+                    <Badge variant="warning" size="sm">Belum Ada</Badge>
+                  {/if}
                 </td>
 
                 <!-- Created Date (Centered) -->
@@ -782,6 +847,55 @@
       </div>
     </div>
 
+    <!-- Store Assignments -->
+    <div class="space-y-1.5">
+      <div class="flex items-center justify-between">
+        <span class="block text-xs font-medium text-[var(--text-primary)]">
+          Penugasan Toko <span class="text-red-500">*</span>
+        </span>
+        {#if !isRoleAdmin(formRoleId) && tokoList.length > 1}
+          <button
+            type="button"
+            class="text-[11px] text-[var(--brand-ink)] hover:underline"
+            onclick={() => (formTokoIds = formTokoIds.length === tokoList.length ? [] : tokoList.map((t) => t.id))}
+          >
+            {formTokoIds.length === tokoList.length ? 'Kosongkan' : 'Pilih Semua'}
+          </button>
+        {/if}
+      </div>
+
+      {#if isRoleAdmin(formRoleId)}
+        <div class="p-2.5 rounded-md border border-sky-200 dark:border-sky-900/50 bg-sky-50/70 dark:bg-sky-950/30 text-xs text-sky-700 dark:text-sky-300 flex items-center gap-2">
+          <Store class="w-4 h-4 shrink-0" />
+          <span>Role Administrator otomatis memiliki akses penuh ke semua toko.</span>
+        </div>
+      {:else}
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {#each tokoList as t (t.id)}
+            {@const checked = formTokoIds.includes(t.id)}
+            <label
+              class="flex items-center gap-2.5 p-2.5 rounded-md border text-xs cursor-pointer transition-colors {checked ? 'border-[var(--brand)] bg-[var(--brand-soft)]/30 text-[var(--text-primary)]' : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'}"
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                onchange={() => {
+                  formTokoIds = toggleTokoSelection(formTokoIds, t.id);
+                  if (formTokoIds.length > 0) tokoError = null;
+                }}
+                class="rounded border-neutral-300 dark:border-neutral-700"
+              />
+              <Store class="w-3.5 h-3.5 shrink-0 text-[var(--brand)]" />
+              <span class="truncate font-medium">{t.nama}</span>
+            </label>
+          {/each}
+        </div>
+        {#if tokoError}
+          <p class="text-[11px] text-red-500 mt-1">{tokoError}</p>
+        {/if}
+      {/if}
+    </div>
+
     <div class="flex items-center justify-end gap-2 pt-4 border-t border-neutral-200 dark:border-neutral-800">
       <Button type="button" variant="secondary" onclick={() => (isAddModalOpen = false)}>
         Batal
@@ -913,6 +1027,55 @@
             {/snippet}
           </Input>
         </div>
+      </div>
+
+      <!-- Store Assignments -->
+      <div class="space-y-1.5">
+        <div class="flex items-center justify-between">
+          <span class="block text-xs font-medium text-[var(--text-primary)]">
+            Penugasan Toko <span class="text-red-500">*</span>
+          </span>
+          {#if !isRoleAdmin(editRoleId) && tokoList.length > 1}
+            <button
+              type="button"
+              class="text-[11px] text-[var(--brand-ink)] hover:underline"
+              onclick={() => (editTokoIds = editTokoIds.length === tokoList.length ? [] : tokoList.map((t) => t.id))}
+            >
+              {editTokoIds.length === tokoList.length ? 'Kosongkan' : 'Pilih Semua'}
+            </button>
+          {/if}
+        </div>
+
+        {#if isRoleAdmin(editRoleId)}
+          <div class="p-2.5 rounded-md border border-sky-200 dark:border-sky-900/50 bg-sky-50/70 dark:bg-sky-950/30 text-xs text-sky-700 dark:text-sky-300 flex items-center gap-2">
+            <Store class="w-4 h-4 shrink-0" />
+            <span>Role Administrator otomatis memiliki akses penuh ke semua toko.</span>
+          </div>
+        {:else}
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {#each tokoList as t (t.id)}
+              {@const checked = editTokoIds.includes(t.id)}
+              <label
+                class="flex items-center gap-2.5 p-2.5 rounded-md border text-xs cursor-pointer transition-colors {checked ? 'border-[var(--brand)] bg-[var(--brand-soft)]/30 text-[var(--text-primary)]' : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'}"
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onchange={() => {
+                    editTokoIds = toggleTokoSelection(editTokoIds, t.id);
+                    if (editTokoIds.length > 0) editTokoError = null;
+                  }}
+                  class="rounded border-neutral-300 dark:border-neutral-700"
+                />
+                <Store class="w-3.5 h-3.5 shrink-0 text-[var(--brand)]" />
+                <span class="truncate font-medium">{t.nama}</span>
+              </label>
+            {/each}
+          </div>
+          {#if editTokoError}
+            <p class="text-[11px] text-red-500 mt-1">{editTokoError}</p>
+          {/if}
+        {/if}
       </div>
 
       <div class="flex items-center justify-end gap-2 pt-4 border-t border-neutral-200 dark:border-neutral-800">

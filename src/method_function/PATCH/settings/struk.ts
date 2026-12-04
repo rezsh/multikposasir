@@ -15,61 +15,54 @@
 
 import { and, eq } from "drizzle-orm";
 import { global } from "../../../global";
+import { authorize_toko_request } from "../../../utils/toko_scope";
 
 export default async function(req: Request, token: string) {
-    const user_info = await global.user_sessions.get(token);
-    if (!token || !user_info) return new Response("Unauthorized", {status: 401});
-    
-    const db = global.database;
-    const { roles, settings } = global.schema;
-    const res_role = await db.select({ permission_level: roles.permission_level }).from(roles).where(eq(roles.id, user_info.role_id)).limit(1).then((r: any) => r[0]);
-    if (!res_role) return new Response("Internal Server Error", {status: 500});
-
-    if (!(
-        res_role.permission_level & (
-            global.permissions.ADMINISTRATOR
-        )
-    )) return new Response("0", {status: 403});
+    const { ctx, error } = await authorize_toko_request(token, global.permissions.ADMINISTRATOR);
+    if (error || !ctx) return error || new Response("0", { status: 403 });
 
     const { enabled, content } = await req.json();
+    const db = global.database;
+    const { toko, settings } = global.schema;
+    const now = Date.now();
+    const targetTokoId = ctx.active_toko_id;
+    const isEnabled = enabled === true || String(enabled).toLowerCase() === "true";
 
-    if (
-        content !== undefined || content !== null
-    ) {
-        await db
-            .update(settings)
-            .set({
-                value: String(content),
-                modified_ms: Date.now(),
-            })
-            .where(
-                and(
-                    eq(settings.section, "receipt"),
-                    eq(settings.key, "content"),
-                )
-            );
+    const updateFields: any = {
+        receipt_enabled: isEnabled ? 1 : 0,
+        modified_ms: now,
+    };
+    if (content !== undefined && content !== null) {
+        updateFields.receipt_content = String(content);
     }
 
-    await db
-        .update(settings)
-        .set({
-            value: String(enabled),
-            modified_ms: Date.now(),
-        })
-        .where(
-            and(
-                eq(settings.section, "receipt"),
-                eq(settings.key, "enabled"),
-            )
-        );
+    await db.update(toko).set(updateFields).where(eq(toko.id, targetTokoId));
 
-    global.sse_clients.broadcast(JSON.stringify({
-        type: 8,
-        code: "UPDATE_STRUK_SETTING",
-        data: {
-            enabled, ...(content ?? {})
+    if (targetTokoId === 1) {
+        if (content !== undefined && content !== null) {
+            await db
+                .update(settings)
+                .set({ value: String(content), modified_ms: now })
+                .where(and(eq(settings.section, "receipt"), eq(settings.key, "content")));
         }
-    }));
 
-    return new Response("", {status: 200});
+        await db
+            .update(settings)
+            .set({ value: String(isEnabled), modified_ms: now })
+            .where(and(eq(settings.section, "receipt"), eq(settings.key, "enabled")));
+    }
+
+    global.sse_clients.broadcast_toko(
+        targetTokoId,
+        JSON.stringify({
+            type: 8,
+            code: "UPDATE_STRUK_SETTING",
+            data: {
+                enabled: isEnabled,
+                ...(content !== undefined && content !== null ? { content: String(content) } : {}),
+            },
+        })
+    );
+
+    return new Response("", { status: 200 });
 }

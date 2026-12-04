@@ -15,39 +15,49 @@
 
 import { user_session_interface } from "../../user_session/user_session";
 import { global } from "../../global";
-import { and, eq, inArray } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
+import { get_user_toko_context } from "../../utils/toko_scope";
 
-export default async function(req: Request, url: URL, user_info: user_session_interface) {
+export default async function(req: Request, url: URL, user_info: user_session_interface | null) {
     const db = global.database;
-    const { settings } = global.schema;
+    const { toko } = global.schema;
 
-    const toko_settings = await db
-        .select({
-            key: settings.key,
-            value: settings.value,
-        })
-        .from(settings)
-        .where(
-            and(
-                eq(settings.section, "store"),
-                inArray(settings.key, [
-                    "name",
-                    "desc",
-                    "address",
-                    "phone_num",
-                ]
-            )
-        )
-    );
+    let selectedStore: any = null;
 
-    const store = Object.fromEntries(
-        toko_settings.map(( item: { key: string, value: string }) => [item.key, item.value])
-    );
+    if (user_info) {
+        const { ctx } = await get_user_toko_context(user_info);
+        if (ctx) selectedStore = ctx.active_toko;
+    }
+
+    if (!selectedStore) {
+        const [active] = await db
+            .select()
+            .from(toko)
+            .where(eq(toko.is_active, 1))
+            .orderBy(asc(toko.id))
+            .limit(1);
+        selectedStore = active || (await db.select().from(toko).orderBy(asc(toko.id)).limit(1))[0];
+    }
+
+    const store = selectedStore
+        ? {
+              id: Number(selectedStore.id),
+              name: selectedStore.nama || "KasirKu",
+              desc: selectedStore.deskripsi || "",
+              address: selectedStore.alamat || "",
+              phone_num: selectedStore.telepon || "",
+          }
+        : {
+              name: "KasirKu",
+              desc: "",
+              address: "",
+              phone_num: "",
+          };
 
     return new Response(JSON.stringify({ store }), {
         status: 200,
         headers: {
-            "Content-Type": "application/json"
-        }
+            "Content-Type": "application/json",
+        },
     });
 }

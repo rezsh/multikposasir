@@ -9,6 +9,7 @@
   import { toast } from '../../stores/toast.svelte';
   import { sse } from '../../stores/sse.svelte';
   import { auth } from '../../stores/auth.svelte';
+  import { cart } from '../../stores/cart.svelte';
   import Button from '../../components/ui/Button.svelte';
   import Input from '../../components/ui/Input.svelte';
   import Card from '../../components/ui/Card.svelte';
@@ -44,7 +45,11 @@
     RotateCcw,
     Search,
     FileCode,
-    Loader2
+    Loader2,
+    Trash2,
+    ShieldAlert,
+    Lock,
+    EyeOff
   } from 'lucide-svelte';
 
   export interface StoreSettings {
@@ -63,7 +68,7 @@
   }
 
   let loading = $state(true);
-  let activeTab = $state<'toko' | 'struk'>('toko');
+  let activeTab = $state<'toko' | 'struk' | 'reset'>('toko');
 
   // Store form state
   let namaToko = $state('');
@@ -343,8 +348,123 @@
     }
   }
 
+  // Reset data state
+  type ResetMode = 'transaksi' | 'inventaris' | 'semua';
+  type ResetScope = 'active' | 'all';
+
+  let resetMode = $state<ResetMode>('transaksi');
+  let resetScope = $state<ResetScope>('active');
+  let showResetModal = $state(false);
+  let resetConfirmText = $state('');
+  let resetPassword = $state('');
+  let showResetPassword = $state(false);
+  let isResettingData = $state(false);
+  let resetErrorMessage = $state<string | null>(null);
+  let resetPasswordError = $state<string | null>(null);
+
+  const resetModeOptions: Array<{
+    id: ResetMode;
+    title: string;
+    badge: string;
+    deletes: string;
+    keeps: string;
+  }> = [
+    {
+      id: 'transaksi',
+      title: 'Reset Transaksi & Pembukuan',
+      badge: 'Riwayat Operasional',
+      deletes: 'Riwayat penjualan, item struk, pembukuan (pemasukan & pengeluaran), barang masuk, dan retur barang.',
+      keeps: 'Daftar barang & stok saat ini, kategori, akun user, role, toko, dan pengaturan struk.',
+    },
+    {
+      id: 'inventaris',
+      title: 'Reset Barang & Transaksi',
+      badge: 'Inventaris + Transaksi',
+      deletes: 'Semua transaksi & pembukuan di atas, ditambah seluruh daftar barang dan kategori kustom.',
+      keeps: 'Kategori default "Tidak Ada", akun user, role, toko, dan pengaturan profil/struk.',
+    },
+    {
+      id: 'semua',
+      title: 'Reset Total ke Kondisi Awal',
+      badge: 'Reset Penuh',
+      deletes: 'Seluruh transaksi, pembukuan, barang, kategori kustom, toko cabang tambahan, user & role lain, serta sesi perangkat lain.',
+      keeps: 'Akun Administrator Anda yang sedang aktif, Toko Utama, dan pengaturan profil/struk.',
+    },
+  ];
+
+  const selectedResetOption = $derived(
+    resetModeOptions.find((o) => o.id === resetMode) || resetModeOptions[0]
+  );
+
+  const effectiveResetScope = $derived<ResetScope>(
+    resetMode === 'semua' ? 'all' : resetScope
+  );
+
+  function openResetConfirmModal() {
+    resetConfirmText = '';
+    resetPassword = '';
+    showResetPassword = false;
+    resetErrorMessage = null;
+    resetPasswordError = null;
+    showResetModal = true;
+  }
+
+  async function handleConfirmResetData() {
+    if (isResettingData) return;
+    resetErrorMessage = null;
+    resetPasswordError = null;
+
+    if (resetConfirmText.trim().toUpperCase() !== 'RESET') {
+      resetErrorMessage = 'Ketik kata RESET pada kolom konfirmasi untuk melanjutkan.';
+      return;
+    }
+
+    if (!resetPassword) {
+      resetPasswordError = 'Kata sandi Administrator wajib diisi.';
+      return;
+    }
+
+    isResettingData = true;
+    try {
+      const res = await api.post<any>('/api/settings/reset_data', {
+        mode: resetMode,
+        scope: effectiveResetScope,
+        password: resetPassword,
+      });
+
+      if (res === 'INVALID_PASSWORD') {
+        resetPasswordError = 'Kata sandi Administrator tidak sesuai.';
+        return;
+      }
+
+      showResetModal = false;
+      resetConfirmText = '';
+      resetPassword = '';
+      cart.clear();
+
+      if (resetMode === 'semua' || effectiveResetScope === 'all') {
+        await auth.fetchProfile();
+        await auth.fetchPublicInfo();
+        await fetchData(true);
+      }
+
+      const successText =
+        resetMode === 'transaksi'
+          ? 'Data transaksi & pembukuan berhasil direset.'
+          : resetMode === 'inventaris'
+            ? 'Data barang, kategori kustom, dan transaksi berhasil direset.'
+            : 'Reset total selesai. Data operasional, cabang tambahan, dan user lain telah dibersihkan.';
+      toast.success(successText, 'Reset Data Berhasil');
+    } catch (err: any) {
+      resetErrorMessage = err?.message || 'Gagal mereset data. Silakan coba lagi.';
+    } finally {
+      isResettingData = false;
+    }
+  }
+
   // SSE Unsubscribe handler
   let sseUnsub: (() => void) | null = null;
+  let lastTokoVersion = auth.tokoVersion;
 
   onMount(() => {
     fetchData();
@@ -355,6 +475,14 @@
         }
       }
     });
+  });
+
+  $effect(() => {
+    const v = auth.tokoVersion;
+    if (v !== lastTokoVersion) {
+      lastTokoVersion = v;
+      fetchData();
+    }
   });
 
   onDestroy(() => {
@@ -376,11 +504,14 @@
 <div class="space-y-6 max-w-6xl mx-auto pb-24">
   <!-- Page Header -->
   <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-neutral-200 dark:border-neutral-800 pb-4">
-    <div class="flex items-center gap-2.5">
+    <div class="flex items-center gap-2.5 flex-wrap">
       <h1 class="text-xl font-bold tracking-tight text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
         <Settings class="w-5 h-5 text-neutral-600 dark:text-neutral-400" />
         <span>Pengaturan</span>
       </h1>
+      {#if auth.activeToko}
+        <Badge variant="info" size="sm">Toko: {auth.activeToko.nama}</Badge>
+      {/if}
     </div>
 
     <div class="flex items-center gap-2 shrink-0">
@@ -415,6 +546,15 @@
       {#if isStrukChanged}
         <span class="w-1.5 h-1.5 rounded-full bg-amber-500" title="Ada perubahan belum disimpan"></span>
       {/if}
+    </button>
+
+    <button
+      type="button"
+      onclick={() => (activeTab = 'reset')}
+      class="flex items-center gap-2 px-4 py-2 text-xs font-semibold border-b-2 transition-colors {activeTab === 'reset' ? 'border-red-600 dark:border-red-400 text-red-600 dark:text-red-400' : 'border-transparent text-neutral-500 hover:text-red-600 dark:hover:text-red-400'}"
+    >
+      <Trash2 class="w-3.5 h-3.5" />
+      <span>Reset Data</span>
     </button>
   </div>
 
@@ -704,6 +844,161 @@
         </div>
       </div>
     </div>
+
+  {:else if activeTab === 'reset'}
+    <!-- TAB 3: RESET DATA -->
+    <div class="space-y-5">
+      <!-- Warning Banner -->
+      <div class="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 p-4 flex items-start gap-3">
+        <div class="w-9 h-9 rounded-md bg-red-100 dark:bg-red-950/70 border border-red-200 dark:border-red-900/70 flex items-center justify-center shrink-0 text-red-600 dark:text-red-400">
+          <ShieldAlert class="w-5 h-5" />
+        </div>
+        <div class="space-y-1">
+          <h2 class="text-sm font-semibold text-red-900 dark:text-red-200">
+            Zona Berbahaya — Reset Data Aplikasi
+          </h2>
+          <p class="text-xs text-red-700/90 dark:text-red-300/90 leading-relaxed">
+            Penghapusan data bersifat permanen dan tidak dapat dibatalkan. Pastikan Anda telah mencadangkan data penting sebelum melanjutkan.
+          </p>
+        </div>
+      </div>
+
+      <!-- Main Reset Configuration Card -->
+      <div class="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-[var(--bg-surface)] p-6 shadow-2xs space-y-6">
+        {#if auth.tokoList.length > 1 && resetMode !== 'semua'}
+          <div class="space-y-2.5 pb-5 border-b border-neutral-200 dark:border-neutral-800">
+            <div>
+              <h3 class="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                Cakupan Toko
+              </h3>
+              <p class="text-[11px] text-neutral-500 mt-0.5">
+                Pilih apakah reset hanya diterapkan pada toko aktif saat ini atau seluruh toko.
+              </p>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onclick={() => (resetScope = 'active')}
+                class="p-3 rounded-lg border text-left transition-all cursor-pointer {resetScope === 'active'
+                  ? 'border-[var(--brand)] bg-[var(--brand-soft)]/50 ring-1 ring-[var(--brand)]/30'
+                  : 'border-neutral-200 dark:border-neutral-800 hover:bg-[var(--bg-hover)]'}"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                    Toko Aktif Saja
+                  </span>
+                  <Badge variant={resetScope === 'active' ? 'info' : 'neutral'} size="sm">
+                    {auth.activeToko?.nama || 'Toko Aktif'}
+                  </Badge>
+                </div>
+                <p class="text-[11px] text-neutral-500 mt-1">
+                  Data pada toko cabang lain tidak akan terpengaruh.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onclick={() => (resetScope = 'all')}
+                class="p-3 rounded-lg border text-left transition-all cursor-pointer {resetScope === 'all'
+                  ? 'border-red-500/70 bg-red-50/50 dark:bg-red-950/20 ring-1 ring-red-500/30'
+                  : 'border-neutral-200 dark:border-neutral-800 hover:bg-[var(--bg-hover)]'}"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                    Semua Toko
+                  </span>
+                  <Badge variant={resetScope === 'all' ? 'danger' : 'neutral'} size="sm">
+                    {auth.tokoList.length} Toko
+                  </Badge>
+                </div>
+                <p class="text-[11px] text-neutral-500 mt-1">
+                  Bersihkan data pada seluruh cabang toko sekaligus.
+                </p>
+              </button>
+            </div>
+          </div>
+        {/if}
+
+        <!-- Reset Mode Options -->
+        <div class="space-y-3">
+          <div>
+            <h3 class="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+              Pilih Jenis Reset Data
+            </h3>
+            <p class="text-[11px] text-neutral-500 mt-0.5">
+              Tentukan tingkat data yang ingin dihapus dari sistem.
+            </p>
+          </div>
+
+          <div class="space-y-3">
+            {#each resetModeOptions as option}
+              {@const isSelected = resetMode === option.id}
+              <button
+                type="button"
+                onclick={() => (resetMode = option.id)}
+                class="w-full p-4 rounded-lg border text-left transition-all cursor-pointer {isSelected
+                  ? 'border-red-500/80 dark:border-red-500/60 bg-red-50/40 dark:bg-red-950/20 ring-1 ring-red-500/20'
+                  : 'border-neutral-200 dark:border-neutral-800 hover:bg-[var(--bg-hover)]'}"
+              >
+                <div class="flex items-start justify-between gap-3">
+                  <div class="flex items-start gap-3">
+                    <span
+                      class="mt-0.5 w-4 h-4 rounded-full border flex items-center justify-center shrink-0 {isSelected
+                        ? 'border-red-600 dark:border-red-400'
+                        : 'border-neutral-400 dark:border-neutral-600'}"
+                    >
+                      {#if isSelected}
+                        <span class="w-2 h-2 rounded-full bg-red-600 dark:bg-red-400"></span>
+                      {/if}
+                    </span>
+
+                    <div class="space-y-1.5">
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <span class="text-xs sm:text-sm font-semibold text-neutral-900 dark:text-neutral-100">
+                          {option.title}
+                        </span>
+                        <Badge variant={option.id === 'semua' ? 'danger' : 'warning'} size="sm">
+                          {option.badge}
+                        </Badge>
+                      </div>
+                      <p class="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                        <strong class="text-red-600 dark:text-red-400 font-medium">Dihapus:</strong> {option.deletes}
+                      </p>
+                      <p class="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                        <strong class="text-emerald-600 dark:text-emerald-400 font-medium">Dipertahankan:</strong> {option.keeps}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <!-- Footer Trigger -->
+        <div class="pt-4 border-t border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p class="text-xs text-neutral-500 dark:text-neutral-400">
+            Target:
+            <strong class="text-neutral-800 dark:text-neutral-200">
+              {selectedResetOption.title}
+            </strong>
+            ({effectiveResetScope === 'all' ? 'Semua Toko' : `Toko ${auth.activeToko?.nama || 'Aktif'}`})
+          </p>
+
+          <Button
+            type="button"
+            variant="danger"
+            size="md"
+            onclick={openResetConfirmModal}
+            disabled={sse.status !== 'online'}
+          >
+            <Trash2 class="w-4 h-4" />
+            <span>Reset Data...</span>
+          </Button>
+        </div>
+      </div>
+    </div>
   {/if}
 </div>
 
@@ -814,6 +1109,115 @@
   {#snippet footer()}
     <Button variant="secondary" size="sm" onclick={() => (showVariableModal = false)}>
       <span>Tutup</span>
+    </Button>
+  {/snippet}
+</Modal>
+
+<!-- Modal Dialog: Konfirmasi Reset Data -->
+<Modal
+  bind:open={showResetModal}
+  title="Konfirmasi Reset Data"
+  description="Tindakan ini permanen dan akan langsung menghapus data dari database."
+  size="sm"
+  closeOnBackdrop={!isResettingData}
+  closeOnEscape={!isResettingData}
+>
+  <form
+    id="reset-data-confirm-form"
+    novalidate
+    onsubmit={(e) => {
+      e.preventDefault();
+      handleConfirmResetData();
+    }}
+    class="space-y-4"
+  >
+    <div class="p-3 rounded-md border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 text-xs space-y-1">
+      <div class="font-semibold text-red-800 dark:text-red-300">
+        {selectedResetOption.title}
+      </div>
+      <div class="text-red-700/90 dark:text-red-300/80">
+        Cakupan: <strong>{effectiveResetScope === 'all' ? 'Semua Toko' : (auth.activeToko?.nama || 'Toko Aktif')}</strong>
+      </div>
+      <p class="text-[11px] text-red-700/80 dark:text-red-400/80 pt-0.5 leading-relaxed">
+        {selectedResetOption.deletes}
+      </p>
+    </div>
+
+    {#if resetErrorMessage}
+      <div class="p-3 rounded-md border border-red-500/30 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-400 text-xs flex items-start gap-2">
+        <AlertCircle class="w-4 h-4 shrink-0 mt-0.5" />
+        <span>{resetErrorMessage}</span>
+      </div>
+    {/if}
+
+    <Input
+      id="reset-confirm-text"
+      label="Ketik RESET untuk konfirmasi"
+      bind:value={resetConfirmText}
+      placeholder="RESET"
+      autofocus
+      required
+      disabled={isResettingData}
+      oninput={() => {
+        if (resetErrorMessage) resetErrorMessage = null;
+      }}
+    />
+
+    <Input
+      id="reset-admin-password"
+      label="Kata Sandi Administrator"
+      type={showResetPassword ? 'text' : 'password'}
+      bind:value={resetPassword}
+      placeholder="Masukkan kata sandi Anda"
+      autocomplete="current-password"
+      required
+      disabled={isResettingData}
+      error={resetPasswordError ?? undefined}
+      oninput={() => {
+        if (resetPasswordError) resetPasswordError = null;
+        if (resetErrorMessage) resetErrorMessage = null;
+      }}
+    >
+      {#snippet prefix()}
+        <Lock class="w-4 h-4 text-neutral-400" />
+      {/snippet}
+      {#snippet suffix()}
+        <button
+          type="button"
+          onclick={() => (showResetPassword = !showResetPassword)}
+          class="text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 focus:outline-none cursor-pointer"
+          aria-label={showResetPassword ? 'Sembunyikan sandi' : 'Tampilkan sandi'}
+        >
+          {#if showResetPassword}
+            <EyeOff class="w-4 h-4" />
+          {:else}
+            <Eye class="w-4 h-4" />
+          {/if}
+        </button>
+      {/snippet}
+    </Input>
+  </form>
+
+  {#snippet footer()}
+    <Button
+      type="button"
+      variant="secondary"
+      size="sm"
+      disabled={isResettingData}
+      onclick={() => (showResetModal = false)}
+    >
+      <span>Batal</span>
+    </Button>
+    <Button
+      type="submit"
+      form="reset-data-confirm-form"
+      variant="danger"
+      size="sm"
+      loading={isResettingData}
+      disabled={resetConfirmText.trim().toUpperCase() !== 'RESET' || !resetPassword}
+    >
+      <Trash2 class="w-3.5 h-3.5" />
+      <span>Hapus Data Sekarang</span>
     </Button>
   {/snippet}
 </Modal>

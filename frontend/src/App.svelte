@@ -25,6 +25,7 @@
   import Users from './lib/routes/admin/Users.svelte';
   import Roles from './lib/routes/admin/Roles.svelte';
   import Settings from './lib/routes/admin/Settings.svelte';
+  import Toko from './lib/routes/admin/Toko.svelte';
 
   onMount(async () => {
     try {
@@ -105,6 +106,8 @@
         <Pengeluaran />
       {:else if (router.currentPath === '/pembukuan/laporan' || router.currentPath === '/laporan') && auth.can(Permissions.MANAGE_PEMBUKUAN)}
         <Laporan />
+      {:else if router.currentPath === '/toko' && auth.can(Permissions.ADMINISTRATOR)}
+        <Toko />
       {:else if router.currentPath === '/users' && auth.can(Permissions.ADMINISTRATOR)}
         <Users />
       {:else if router.currentPath === '/rp' && auth.can(Permissions.ADMINISTRATOR)}

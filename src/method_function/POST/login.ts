@@ -15,6 +15,7 @@
 
 import { eq } from "drizzle-orm";
 import { global } from "../../global";
+import { get_user_default_toko_id } from "../../utils/toko_scope";
 
 export default async function(req: Request, token: string) {
     const user_input = new URLSearchParams(await req.text());
@@ -42,14 +43,22 @@ export default async function(req: Request, token: string) {
     
     if (!row) return new Response("Forbidden", { status: 403 });
     if (!Bun.password.verifySync(password, global.ph_text + row.password_hash)) return new Response("Forbidden", { status: 403 });
-    
-    const session_id = await global.user_sessions.add(row.id, row.role_id);
+
+    const defaultTokoId = await get_user_default_toko_id(Number(row.id), Number(row.role_id));
+    if (!defaultTokoId) return new Response("NO_STORE_ASSIGNED", { status: 403 });
+
+    const session_id = await global.user_sessions.add(row.id, row.role_id, defaultTokoId);
     if (!session_id) return new Response("Internal Server Error", { status: 500 });
     
+    const isHttps =
+        Bun.env.APP_USE_TLS === "1" ||
+        Bun.env.APP_USE_TLS?.toLowerCase() === "true" ||
+        req.headers.get("x-forwarded-proto") === "https";
+
     return new Response(session_id, {
         status: 200,
         headers: {
-            "set-cookie": `token=${session_id}; Path=/; HttpOnly; SameSite=Lax${Bun.env.APP_USE_TLS ? "; Secure" : ""}`
+            "set-cookie": `token=${session_id}; Path=/; HttpOnly; SameSite=Lax${isHttps ? "; Secure" : ""}`
         }
     });
 }

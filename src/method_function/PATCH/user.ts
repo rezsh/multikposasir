@@ -13,16 +13,30 @@
 ──────────────────────────────────────────────────────────────
 */
 
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { global } from "../../global";
 import { check_sql_is_duplicate_error, get_password_hash_only } from "../../utils/utils";
+import { get_admin_tokens } from "../../utils/toko_scope";
+
+function parseTokoIds(user_input: URLSearchParams): number[] | null {
+    if (!user_input.has("toko_ids")) return null;
+    const rawValues = user_input.getAll("toko_ids");
+    const ids = new Set<number>();
+    for (const val of rawValues) {
+        for (const part of val.split(",")) {
+            const n = Number(part.trim());
+            if (!Number.isNaN(n) && n > 0) ids.add(n);
+        }
+    }
+    return [...ids];
+}
 
 export default async function(req: Request, token: string) {
     const user_info = await global.user_sessions.get(token);
     if (!token || !user_info) return new Response("Unauthorized", {status: 401});
 
     const db = global.database;
-    const { roles, users } = global.schema;
+    const { roles, users, user_toko, toko, user_sessions } = global.schema;
     const res_role = await db.select({ permission_level: roles.permission_level }).from(roles).where(eq(roles.id, user_info.role_id)).limit(1).then((r: any) => r[0]);
     if (!res_role) return new Response("Internal Server Error", {status: 500});
             
@@ -39,6 +53,7 @@ export default async function(req: Request, token: string) {
     const new_full_name = <string>user_input.get("new_full_name");
     const new_role_id = <number>Number(user_input.get("new_role_id"));
     let new_password = <string | null>user_input.get("new_password");
+    let parsedTokoIds = parseTokoIds(user_input);
 
     if (
         !id || isNaN(id) ||
@@ -67,43 +82,93 @@ export default async function(req: Request, token: string) {
 
     if (!res) return new Response("Not Found", { status: 404 });
 
-    try {
-        const updateData: any = {
-            username: new_username,
-            full_name: new_full_name,
-            role_id: new_role_id,
-            modified_ms: Date.now()
-        };
-        if (new_password) updateData.password_hash = new_password;
+    const [targetRole] = await db
+        .select({ permission_level: roles.permission_level })
+        .from(roles)
+        .where(eq(roles.id, new_role_id))
+        .limit(1);
+    if (!targetRole) return new Response("Bad Request", { status: 400 });
 
-        await db
-            .update(users)
-            .set(updateData)
-            .where(eq(users.id, id))
-        .execute();
+    const isTargetAdmin = (Number(targetRole.permission_level) & global.permissions.ADMINISTRATOR) !== 0;
+
+    if (parsedTokoIds !== null) {
+        if (parsedTokoIds.length > 0) {
+            const validStores = await db
+                .select({ id: toko.id })
+                .from(toko)
+                .where(inArray(toko.id, parsedTokoIds));
+            parsedTokoIds = validStores.map((s: any) => Number(s.id));
+        }
+        if (!isTargetAdmin && parsedTokoIds.length === 0) {
+            return new Response("4", { status: 400 }); // Minimal 1 toko wajib dipilih untuk role non-Admin
+        }
+    }
+
+    const now = Date.now();
+    try {
+        await db.transaction(async (trx: any) => {
+            const updateData: any = {
+                username: new_username,
+                full_name: new_full_name,
+                role_id: new_role_id,
+                modified_ms: now
+            };
+            if (new_password) updateData.password_hash = new_password;
+
+            await trx
+                .update(users)
+                .set(updateData)
+                .where(eq(users.id, id))
+            .execute();
+
+            if (parsedTokoIds !== null) {
+                await trx.delete(user_toko).where(eq(user_toko.user_id, id));
+                for (const tid of parsedTokoIds) {
+                    await trx.insert(user_toko).values({
+                        user_id: id,
+                        toko_id: tid,
+                        created_ms: now,
+                    });
+                }
+            }
+        });
     } catch (e) {
         if (check_sql_is_duplicate_error(e)) return new Response("3", {status: 403});
         console.log("Unexpected error in PATCH Method at /user:", e);
         return new Response("Internal Server Error", { status: 500 });
     }
 
-    for (const token of await global.user_sessions.get_ids_by_roleid(1)) {
-        global.sse_clients.send(token, JSON.stringify({
+    for (const adminToken of await get_admin_tokens()) {
+        global.sse_clients.send(adminToken, JSON.stringify({
             type: 1,
             code: "REFRESH_USERS"
         }))
     }
 
     if (new_password) {
-        for (const token of await global.user_sessions.get_ids_by_userid(id)) {
-            global.sse_clients.remove(token);
+        for (const userToken of await global.user_sessions.get_ids_by_userid(id)) {
+            global.sse_clients.remove(userToken);
         }
         await global.user_sessions.revoke_all_by_userid(id);
     }
     else {
         if (new_role_id !== res.role_id) await global.user_sessions.change_role(id, new_role_id);
-        for (const token of await global.user_sessions.get_ids_by_userid(id)) {
-            global.sse_clients.send(token, JSON.stringify({
+
+        if (parsedTokoIds !== null && !isTargetAdmin && parsedTokoIds.length > 0) {
+            const activeSessions = await db
+                .select({ token: user_sessions.token, active_toko_id: user_sessions.active_toko_id })
+                .from(user_sessions)
+                .where(eq(user_sessions.user_id, id));
+            for (const s of activeSessions) {
+                if (!parsedTokoIds.includes(Number(s.active_toko_id))) {
+                    await global.user_sessions.set_active_toko(s.token, parsedTokoIds[0]);
+                    global.sse_clients.update_toko(s.token, parsedTokoIds[0]);
+                }
+            }
+        }
+
+        for (const userToken of await global.user_sessions.get_ids_by_userid(id)) {
+            global.sse_clients.send(userToken, JSON.stringify({
                 type: 1,
                 code: "CHANGE_PROFILE"
             }));

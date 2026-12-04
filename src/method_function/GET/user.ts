@@ -19,7 +19,7 @@ import { eq } from "drizzle-orm";
 
 export default async function(req: Request, url: URL, user_info: user_session_interface) {
     const db = global.database;
-    const { roles, users } = global.schema;
+    const { roles, users, user_toko } = global.schema;
     const [res_role] = await db.select({ permission_level: roles.permission_level }).from(roles).where(eq(roles.id, user_info.role_id)).limit(1);
     if (!res_role) return new Response("Internal Server Error", {status: 500});
 
@@ -47,5 +47,16 @@ export default async function(req: Request, url: URL, user_info: user_session_in
 
     if (!res) return new Response("Not Found", {status: 404});
 
-    return new Response(JSON.stringify(res), {status: 200});
+    const links = await db
+        .select({ toko_id: user_toko.toko_id })
+        .from(user_toko)
+        .where(eq(user_toko.user_id, id));
+
+    return new Response(
+        JSON.stringify({
+            ...res,
+            toko_ids: links.map((l: any) => Number(l.toko_id)),
+        }),
+        {status: 200}
+    );
 }

@@ -7,6 +7,7 @@
   import { api } from '../../api/api';
   import { toast } from '../../stores/toast.svelte';
   import { confirmDialog } from '../../stores/dialog.svelte';
+  import { auth } from '../../stores/auth.svelte';
   import { sse } from '../../stores/sse.svelte';
   import Button from '../../components/ui/Button.svelte';
   import Input from '../../components/ui/Input.svelte';
@@ -301,6 +302,17 @@
 
   onDestroy(() => {
     if (unsubscribeSse) unsubscribeSse();
+  });
+
+  let lastTokoVersion = auth.tokoVersion;
+  $effect(() => {
+    const v = auth.tokoVersion;
+    if (v !== lastTokoVersion) {
+      lastTokoVersion = v;
+      selectedProduct = null;
+      searchedProducts = [];
+      loadMasukList();
+    }
   });
 
   // Watch selectedDate change

@@ -3,9 +3,10 @@
 </svelte:head>
 
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { api } from '../../api/api';
   import { auth } from '../../stores/auth.svelte';
+  import { sse } from '../../stores/sse.svelte';
   import { toast } from '../../stores/toast.svelte';
   import Button from '../../components/ui/Button.svelte';
   import Input from '../../components/ui/Input.svelte';
@@ -13,6 +14,8 @@
   import Skeleton from '../../components/ui/Skeleton.svelte';
   import DatePicker from '../../components/ui/DatePicker.svelte';
   import TablePagination from '../../components/ui/TablePagination.svelte';
+  import TokoScopeFilter from '../../components/ui/TokoScopeFilter.svelte';
+  import TokoScopeBanner from '../../components/ui/TokoScopeBanner.svelte';
   import {
     formatRupiah,
     formatNumber,
@@ -22,6 +25,7 @@
     formatTanggalIndo,
     getTanggalKey
   } from '../../utils/format';
+  import { buildTokoScopeParam, getTokoFilterMeta, type TokoFilterValue } from '../../utils/tokoFilter';
   import {
     BarChart3,
     TrendingUp,
@@ -31,6 +35,7 @@
     Calendar,
     ArrowUpRight,
     ArrowDownRight,
+    ArrowRight,
     ShoppingBag,
     Receipt,
     FileSpreadsheet,
@@ -41,11 +46,14 @@
     ArrowUp,
     ArrowDown,
     Package,
-    Wallet
+    Wallet,
+    Store
   } from 'lucide-svelte';
 
   interface PenjualanRecord {
     id: number;
+    toko_id?: number;
+    nama_toko?: string;
     kasir_id: number;
     no_struk: string;
     total_barang: number;
@@ -57,6 +65,8 @@
 
   interface PengeluaranRecord {
     id: number;
+    toko_id?: number;
+    nama_toko?: string;
     deskripsi: string;
     jumlah_uang: number;
     tanggal_key: number;
@@ -68,6 +78,8 @@
     pengeluaran: PengeluaranRecord[];
   }
 
+  let viewScope = $state<TokoFilterValue>('active');
+  const filterMeta = $derived(getTokoFilterMeta(viewScope, auth.activeToko, auth.tokoList));
   let data = $state<LaporanData>({ penjualan: [], pengeluaran: [] });
   let loading = $state(true);
   let activeTab = $state<'summary' | 'penjualan' | 'pengeluaran'>('summary');
@@ -106,7 +118,8 @@
     try {
       const startKey = getTanggalKey(startDate);
       const endKey = getTanggalKey(endDate);
-      const res = await api.get(`/api/laporan?tanggal_start=${startKey}&tanggal_end=${endKey}`);
+      const scopeParam = buildTokoScopeParam(viewScope, '&');
+      const res = await api.get(`/api/laporan?tanggal_start=${startKey}&tanggal_end=${endKey}${scopeParam}`);
       const parsed = typeof res === 'string' ? JSON.parse(res) : res;
       data = {
         penjualan: Array.isArray(parsed?.penjualan) ? parsed.penjualan : [],
@@ -132,6 +145,83 @@
   let netMarginPct = $derived(totalOmzet > 0 ? ((labaBersih / totalOmzet) * 100).toFixed(1) : '0.0');
   let avgOrderValue = $derived(totalTransaksi > 0 ? Math.round(totalOmzet / totalTransaksi) : 0);
   let totalQty = $derived(data.penjualan.reduce((sum, p) => sum + (Number(p.total_barang) || 0), 0));
+
+  interface PerTokoSummaryRow {
+    toko_id: number;
+    nama_toko: string;
+    transaksiCount: number;
+    totalQty: number;
+    totalOmzet: number;
+    totalHpp: number;
+    labaKotor: number;
+    totalPengeluaran: number;
+    labaBersih: number;
+  }
+
+  let perTokoSummary = $derived.by<PerTokoSummaryRow[]>(() => {
+    const map = new Map<number, PerTokoSummaryRow>();
+    for (const s of auth.tokoList) {
+      map.set(Number(s.id), {
+        toko_id: Number(s.id),
+        nama_toko: s.nama,
+        transaksiCount: 0,
+        totalQty: 0,
+        totalOmzet: 0,
+        totalHpp: 0,
+        labaKotor: 0,
+        totalPengeluaran: 0,
+        labaBersih: 0,
+      });
+    }
+    for (const p of data.penjualan) {
+      const tid = Number(p.toko_id || 1);
+      const row = map.get(tid) || {
+        toko_id: tid,
+        nama_toko: p.nama_toko || `Toko #${tid}`,
+        transaksiCount: 0,
+        totalQty: 0,
+        totalOmzet: 0,
+        totalHpp: 0,
+        labaKotor: 0,
+        totalPengeluaran: 0,
+        labaBersih: 0,
+      };
+      row.transaksiCount += 1;
+      row.totalQty += Number(p.total_barang) || 0;
+      row.totalOmzet += Number(p.total_harga_jual) || 0;
+      row.totalHpp += Number(p.total_harga_modal) || 0;
+      map.set(tid, row);
+    }
+    for (const exp of data.pengeluaran) {
+      const tid = Number(exp.toko_id || 1);
+      const row = map.get(tid) || {
+        toko_id: tid,
+        nama_toko: exp.nama_toko || `Toko #${tid}`,
+        transaksiCount: 0,
+        totalQty: 0,
+        totalOmzet: 0,
+        totalHpp: 0,
+        labaKotor: 0,
+        totalPengeluaran: 0,
+        labaBersih: 0,
+      };
+      row.totalPengeluaran += Number(exp.jumlah_uang) || 0;
+      map.set(tid, row);
+    }
+    return Array.from(map.values()).map((r) => {
+      const lk = r.totalOmzet - r.totalHpp;
+      return {
+        ...r,
+        labaKotor: lk,
+        labaBersih: lk - r.totalPengeluaran,
+      };
+    });
+  });
+
+  function applyTokoFilter(next: TokoFilterValue) {
+    viewScope = next;
+    fetchData();
+  }
 
   // Tab 2 Penjualan Sorting
   type PenjualanSortKey = 'no_struk' | 'created_ms' | 'total_barang' | 'total_harga_modal' | 'total_harga_jual' | 'laba_kotor';
@@ -249,9 +339,32 @@
     return max > 0 ? max : 100000;
   });
 
+  let unsubscribeSse: (() => void) | null = null;
+  let lastTokoVersion = auth.tokoVersion;
+
   onMount(() => {
     fetchData();
     auth.fetchPublicInfo();
+    unsubscribeSse = sse.subscribe((event) => {
+      if (event.type === 4 || event.type === 5 || (viewScope !== 'active' && event.code === 'TOKO_DATA_CHANGED')) {
+        fetchData();
+      }
+    });
+  });
+
+  onDestroy(() => {
+    unsubscribeSse?.();
+  });
+
+  $effect(() => {
+    const v = auth.tokoVersion;
+    if (v !== lastTokoVersion) {
+      lastTokoVersion = v;
+      if (auth.activeTokoId !== null && String(viewScope) === String(auth.activeTokoId)) {
+        viewScope = 'active';
+      }
+      if (viewScope === 'active') fetchData();
+    }
   });
 </script>
 
@@ -265,7 +378,11 @@
       </h1>
     </div>
 
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-2 flex-wrap">
+      <TokoScopeFilter
+        bind:value={viewScope}
+        onchange={applyTokoFilter}
+      />
       <Button
         variant="secondary"
         size="sm"
@@ -278,6 +395,12 @@
       </Button>
     </div>
   </div>
+
+  <!-- Active Filter Indicator Banner -->
+  <TokoScopeBanner
+    bind:value={viewScope}
+    onreset={() => applyTokoFilter('active')}
+  />
 
   <!-- Filter Period Card -->
   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -323,9 +446,17 @@
 
   <!-- Visual Trend Chart (SVG Minimalist) -->
   <div class="p-5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-4">
-    <div class="flex items-center justify-between">
+    <div class="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h2 class="text-sm font-semibold text-[var(--text-primary)]">Tren Pendapatan vs Pengeluaran Harian</h2>
+        <div class="flex items-center gap-2 flex-wrap">
+          <h2 class="text-sm font-semibold text-[var(--text-primary)]">Tren Pendapatan vs Pengeluaran Harian</h2>
+          {#if filterMeta.isFiltered}
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--brand-soft)] text-[var(--brand-ink)] border border-[var(--brand)]/35">
+              <span class="w-1.5 h-1.5 rounded-full bg-[var(--brand)]"></span>
+              {filterMeta.badgeLabel}
+            </span>
+          {/if}
+        </div>
         <p class="text-[11px] text-[var(--text-muted)]">Perbandingan omzet penjualan kasir dan pengeluaran operasional toko per hari.</p>
       </div>
 
@@ -505,6 +636,82 @@
             </div>
           </div>
         </div>
+
+        {#if filterMeta.isAll}
+          <!-- Perbandingan Per Toko (Mode Semua Toko) -->
+          <div class="rounded-md border border-[var(--brand)]/35 bg-[var(--bg-surface)] overflow-hidden">
+            <div class="px-5 py-3 border-b border-[var(--border-subtle)] bg-[var(--brand-soft)]/60 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <Store class="w-4 h-4 text-[var(--brand)] shrink-0" />
+                <div>
+                  <span class="font-semibold text-xs text-[var(--text-primary)] block">Ringkasan per Toko</span>
+                  <span class="text-[11px] text-[var(--text-secondary)]">Perbandingan kinerja tiap toko pada periode terpilih</span>
+                </div>
+              </div>
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--bg-surface)] text-[var(--brand-ink)] border border-[var(--brand)]/30 tabular-nums">
+                {perTokoSummary.length} Toko
+              </span>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs border-collapse min-w-[660px]">
+                <thead class="bg-[var(--bg-subtle)] border-b border-[var(--border-subtle)] text-[var(--text-muted)] text-[11px] font-medium">
+                  <tr>
+                    <th class="px-4 py-2.5 text-left">Nama Toko</th>
+                    <th class="px-4 py-2.5 text-center">Transaksi</th>
+                    <th class="px-4 py-2.5 text-right">Omzet</th>
+                    <th class="px-4 py-2.5 text-right">Modal</th>
+                    <th class="px-4 py-2.5 text-right">Pengeluaran</th>
+                    <th class="px-4 py-2.5 text-right">Laba Bersih</th>
+                    <th class="px-4 py-2.5 text-right w-24">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-[var(--border-subtle)]">
+                  {#each perTokoSummary as row (row.toko_id)}
+                    {@const isActiveStore = Number(row.toko_id) === Number(auth.activeTokoId)}
+                    <tr class="hover:bg-[var(--bg-hover)]/60 transition-colors">
+                      <td class="px-4 py-3 font-medium text-[var(--text-primary)]">
+                        <div class="flex items-center gap-2">
+                          <span class="truncate">{row.nama_toko}</span>
+                          {#if isActiveStore}
+                            <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-neutral-200/80 dark:bg-neutral-700/80 text-[var(--text-secondary)] shrink-0">
+                              Aktif
+                            </span>
+                          {/if}
+                        </div>
+                      </td>
+                      <td class="px-4 py-3 text-center tabular-nums text-[var(--text-secondary)]">
+                        {formatNumber(row.transaksiCount)} <span class="text-[10px] text-[var(--text-muted)]">({formatNumber(row.totalQty)} unit)</span>
+                      </td>
+                      <td class="px-4 py-3 text-right tabular-nums font-semibold text-[var(--text-primary)]">
+                        {formatRupiah(row.totalOmzet)}
+                      </td>
+                      <td class="px-4 py-3 text-right tabular-nums text-[var(--text-secondary)]">
+                        {formatRupiah(row.totalHpp)}
+                      </td>
+                      <td class="px-4 py-3 text-right tabular-nums text-red-600 dark:text-red-400">
+                        -{formatRupiah(row.totalPengeluaran)}
+                      </td>
+                      <td class="px-4 py-3 text-right tabular-nums font-bold {row.labaBersih >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}">
+                        {row.labaBersih >= 0 ? '+' : ''}{formatRupiah(row.labaBersih)}
+                      </td>
+                      <td class="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onclick={() => applyTokoFilter(isActiveStore ? 'active' : String(row.toko_id))}
+                          class="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] font-medium text-[var(--brand-ink)] transition-colors cursor-pointer"
+                        >
+                          <span>Fokus</span>
+                          <ArrowRight class="w-3 h-3" />
+                        </button>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        {/if}
 
         <!-- Rincian Hitungan Laba Rugi yang Sederhana & Jelas -->
         <div class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
@@ -705,7 +912,12 @@
               {:else}
                 {#each paginatedPenjualan as p}
                   <tr class="hover:bg-neutral-50/70 dark:hover:bg-neutral-900/40 transition-colors">
-                    <td class="py-3 px-4 font-semibold text-neutral-900 dark:text-neutral-100 text-xs">{p.no_struk}</td>
+                    <td class="py-3 px-4 font-semibold text-neutral-900 dark:text-neutral-100 text-xs">
+                      <div>{p.no_struk}</div>
+                      {#if filterMeta.isFiltered && p.nama_toko}
+                        <span class="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-medium bg-[var(--brand-soft)] text-[var(--brand-ink)] border border-[var(--brand)]/25 mt-0.5">{p.nama_toko}</span>
+                      {/if}
+                    </td>
                     <td class="py-3 px-4 text-neutral-500 text-xs whitespace-nowrap tabular-nums">{formatDateTime(p.created_ms)}</td>
                     <td class="py-3 px-4 text-center text-xs tabular-nums font-medium text-neutral-600 dark:text-neutral-400">{formatNumber(p.total_barang)}</td>
                     <td class="py-3 px-4 text-right text-xs tabular-nums text-neutral-500">{formatRupiah(p.total_harga_modal)}</td>
@@ -826,7 +1038,12 @@
                 {#each paginatedPengeluaran as exp}
                   <tr class="hover:bg-neutral-50/70 dark:hover:bg-neutral-900/40 transition-colors">
                     <td class="py-3 px-4 text-neutral-500 text-xs whitespace-nowrap tabular-nums">{formatDateTime(exp.created_ms)}</td>
-                    <td class="py-3 px-4 font-semibold text-neutral-900 dark:text-neutral-100 text-xs">{exp.deskripsi}</td>
+                    <td class="py-3 px-4 font-semibold text-neutral-900 dark:text-neutral-100 text-xs">
+                      <div>{exp.deskripsi}</div>
+                      {#if filterMeta.isFiltered && exp.nama_toko}
+                        <span class="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-medium bg-[var(--brand-soft)] text-[var(--brand-ink)] border border-[var(--brand)]/25 mt-0.5">{exp.nama_toko}</span>
+                      {/if}
+                    </td>
                     <td class="py-3 px-4 text-right text-xs tabular-nums font-semibold text-red-600 dark:text-red-400">-{formatRupiah(exp.jumlah_uang)}</td>
                   </tr>
                 {/each}
@@ -864,7 +1081,9 @@
 <!-- Print Report Layout -->
 <div id="financial-print-report" class="hidden print:block font-sans text-black p-8 bg-white max-w-4xl mx-auto text-xs">
   <div class="text-center pb-4 border-b-2 border-black">
-    <h1 class="text-xl font-bold uppercase tracking-wide">{auth.publicInfo?.name || auth.publicInfo?.store_name || 'EXAMPLE MART'}</h1>
+    <h1 class="text-xl font-bold uppercase tracking-wide">
+      {filterMeta.isAll ? 'SEMUA TOKO (GABUNGAN)' : filterMeta.selectedStore?.nama || auth.publicInfo?.name || auth.publicInfo?.store_name || 'EXAMPLE MART'}
+    </h1>
     {#if auth.publicInfo?.desc || auth.publicInfo?.store_desc}
       <p class="text-xs text-neutral-600 mt-0.5">{auth.publicInfo?.desc || auth.publicInfo?.store_desc}</p>
     {/if}

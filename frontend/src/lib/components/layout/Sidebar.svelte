@@ -18,6 +18,7 @@
     Users,
     ShieldAlert,
     Settings,
+    Store,
     UserCircle,
     X,
     WifiOff,
@@ -108,6 +109,7 @@
     {
       title: 'SISTEM',
       items: [
+        { name: 'Kelola Toko', path: '/toko', icon: Store, permission: Permissions.ADMINISTRATOR },
         { name: 'Users', path: '/users', icon: Users, permission: Permissions.ADMINISTRATOR },
         { name: 'Roles', path: '/rp', icon: ShieldAlert, permission: Permissions.ADMINISTRATOR },
       ],
@@ -143,13 +145,13 @@
 
 <!-- Sidebar Container -->
 <aside
-  class="fixed top-0 bottom-0 left-0 z-40 border-r border-neutral-200 dark:border-neutral-800 bg-[var(--bg-surface)] flex flex-col transition-all duration-200 ease-out
+  class="fixed inset-y-0 left-0 h-dvh z-40 border-r border-neutral-200 dark:border-neutral-800 bg-[var(--bg-surface)] flex flex-col overflow-hidden transition-all duration-200 ease-out
     lg:translate-x-0
     {ui.mobileSidebarOpen ? 'translate-x-0 w-64' : '-translate-x-full lg:translate-x-0'}
     {isCollapsed ? 'lg:w-16' : 'lg:w-64'}"
 >
   <!-- Header / Brand -->
-  <div class="h-14 px-3 flex items-center justify-between border-b border-neutral-200/80 dark:border-neutral-800 overflow-hidden">
+  <div class="h-14 shrink-0 px-3 flex items-center justify-between border-b border-neutral-200/80 dark:border-neutral-800 overflow-hidden">
     {#if !isCollapsed}
       <button
         type="button"
@@ -192,7 +194,7 @@
   </div>
 
   <!-- Navigation Groups -->
-  <div class="flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
+  <div class="flex-1 min-h-0 overflow-y-auto px-2.5 py-2.5 space-y-3">
     {#each visibleNavGroups as group}
       <div>
         {#if !isCollapsed}
@@ -213,7 +215,7 @@
               disabled={isSseDown}
               title={isSseDown ? 'Server sedang terputus (SSE offline). Navigasi dinonaktifkan.' : item.name}
               class="w-full flex items-center rounded-md text-[13px] font-medium transition-colors text-left select-none
-                {isCollapsed ? 'justify-center p-3' : 'gap-2.5 px-3 py-2.5'}
+                {isCollapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2'}
                 {isSseDown
                   ? 'opacity-40 cursor-not-allowed'
                   : active
@@ -232,7 +234,7 @@
   </div>
 
   <!-- Footer / Profile & Settings & Expand Button -->
-  <div class="p-2 border-t border-neutral-200/80 dark:border-neutral-800 space-y-1.5">
+  <div class="shrink-0 p-2 border-t border-neutral-200/80 dark:border-neutral-800 space-y-1">
     {#if !auth.user || auth.user.role_name === 'Administrator' || auth.can(Permissions.ADMINISTRATOR)}
       <button
         type="button"
@@ -240,7 +242,7 @@
         disabled={isSseDown}
         title={isSseDown ? 'Server sedang terputus (SSE offline). Navigasi dinonaktifkan.' : 'Settings'}
         class="w-full flex items-center rounded-md text-[13px] font-medium transition-colors text-left select-none
-          {isCollapsed ? 'justify-center p-3' : 'gap-2.5 px-3 py-2.5'}
+          {isCollapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2'}
           {isSseDown
             ? 'opacity-40 cursor-not-allowed'
             : router.matches('/settings')
@@ -260,7 +262,7 @@
       disabled={isSseDown}
       title={isSseDown ? 'Server sedang terputus (SSE offline). Navigasi dinonaktifkan.' : (auth.user?.full_name || 'Profile')}
       class="w-full flex items-center rounded-md text-[13px] font-medium transition-colors text-left select-none
-        {isCollapsed ? 'justify-center p-3' : 'gap-2.5 px-3 py-2.5'}
+        {isCollapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2'}
         {isSseDown
           ? 'opacity-40 cursor-not-allowed'
           : router.matches('/profile')

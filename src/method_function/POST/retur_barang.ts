@@ -13,25 +13,19 @@
 ──────────────────────────────────────────────────────────────
 */
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { global } from "../../global";
+import { authorize_toko_request } from "../../utils/toko_scope";
 
 export default async function(req: Request, token: string) {
-    const user_info = await global.user_sessions.get(token);
-    if (!token || !user_info) return new Response("Unauthorized", {status: 401});
+    const { ctx, error } = await authorize_toko_request(
+        token,
+        global.permissions.ADMINISTRATOR | global.permissions.MANAGE_PEMBUKUAN | global.permissions.MANAGE_BARANG
+    );
+    if (error || !ctx) return error || new Response("0", { status: 403 });
 
     const db = global.database;
     const schema = global.schema;
-    const [res_role] = await db.select({permission_level: schema.roles.permission_level}).from(schema.roles).where(eq(schema.roles.id, user_info.role_id)).limit(1);
-    if (!res_role) return new Response("Internal Server Error", {status: 500});
-
-    if (!(
-        res_role.permission_level & (
-            global.permissions.ADMINISTRATOR |
-            global.permissions.MANAGE_PEMBUKUAN
-        )
-    )) return new Response("0", {status: 403});
-
     const user_input = new URLSearchParams(await req.text());
 
     const barang_id = Number(user_input.get("barang_id"));
@@ -43,6 +37,13 @@ export default async function(req: Request, token: string) {
         !deskripsi ||
         Number.isNaN(jumlah_barang) || !jumlah_barang
     ) return new Response("Bad Request", {status: 400});
+
+    const [targetBarang] = await db
+        .select({ id: schema.barang.id })
+        .from(schema.barang)
+        .where(and(eq(schema.barang.id, barang_id), eq(schema.barang.toko_id, ctx.active_toko_id)))
+        .limit(1);
+    if (!targetBarang) return new Response("Not Found", { status: 404 });
 
     let res_data;
     
@@ -56,9 +57,10 @@ export default async function(req: Request, token: string) {
                 .set({
                     stok_barang: sql`stok_barang - ${jumlah_barang}`
                 })
-            .where(eq(schema.barang.id, barang_id));
+            .where(and(eq(schema.barang.id, barang_id), eq(schema.barang.toko_id, ctx.active_toko_id)));
             
             const [returResult] = await trx.insert(schema.retur_barang).values({
+                toko_id: ctx.active_toko_id,
                 tanggal_key,
                 barang_id,
                 deskripsi,
@@ -68,7 +70,7 @@ export default async function(req: Request, token: string) {
             }).returning();
             const last_row = Number(returResult.id);
 
-            const [res_barang] = await db.select({stok_barang: schema.barang.stok_barang, nama_barang: schema.barang.nama_barang}).from(schema.barang).where(eq(schema.barang.id, barang_id)).limit(1);
+            const [res_barang] = await trx.select({stok_barang: schema.barang.stok_barang, nama_barang: schema.barang.nama_barang}).from(schema.barang).where(eq(schema.barang.id, barang_id)).limit(1);
             return {
                 last_row,
                 nama_barang: res_barang?.nama_barang,
@@ -80,7 +82,7 @@ export default async function(req: Request, token: string) {
         return new Response("Internal Server Error", {status: 500});
     }
 
-    global.sse_clients.broadcast(JSON.stringify({
+    global.sse_clients.broadcast_toko(ctx.active_toko_id, JSON.stringify({
         type: 7,
         code: "TAMBAH_RETUR_BARANG",
         data: {
@@ -94,7 +96,7 @@ export default async function(req: Request, token: string) {
         }
     }));
 
-    global.sse_clients.broadcast(JSON.stringify({
+    global.sse_clients.broadcast_toko(ctx.active_toko_id, JSON.stringify({
         type: 2, 
         code: "UPDATE_BARANG",
         data: {

@@ -13,26 +13,20 @@
 ──────────────────────────────────────────────────────────────
 */
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { global } from "../../global";
 import { check_sql_is_duplicate_error } from "../../utils/utils";
+import { authorize_toko_request } from "../../utils/toko_scope";
 
 export default async function(req: Request, token: string) {
-    const user_info = await global.user_sessions.get(token);
-    if (!token || !user_info) return new Response("Unauthorized", {status: 401});
+    const { ctx, error } = await authorize_toko_request(
+        token,
+        global.permissions.ADMINISTRATOR | global.permissions.MANAGE_BARANG
+    );
+    if (error || !ctx) return error || new Response("0", { status: 403 });
 
     const db = global.database;
-    const { roles, barang } = global.schema;
-    const res_role = await db.select({ permission_level: roles.permission_level }).from(roles).where(eq(roles.id, user_info.role_id)).limit(1).then((r: any) => r[0]);
-    if (!res_role) return new Response("Internal Server Error", {status: 500});
-
-    if (!(
-        res_role.permission_level & (
-            global.permissions.ADMINISTRATOR |
-            global.permissions.MANAGE_BARANG
-        )
-    )) return new Response("0", {status: 403});
-
+    const { barang, kategori_barang } = global.schema;
     const user_input = new URLSearchParams(await req.text());
 
     const id = Number(user_input.get("id"));
@@ -52,6 +46,20 @@ export default async function(req: Request, token: string) {
         Number.isNaN(harga_jual) || !harga_jual
     ) return new Response("Bad Request", {status: 400});
 
+    const [existing] = await db
+        .select({ id: barang.id })
+        .from(barang)
+        .where(and(eq(barang.id, id), eq(barang.toko_id, ctx.active_toko_id)))
+        .limit(1);
+    if (!existing) return new Response("Not Found", { status: 404 });
+
+    const [kat] = await db
+        .select({ id: kategori_barang.id })
+        .from(kategori_barang)
+        .where(and(eq(kategori_barang.id, kategori_barang_id), eq(kategori_barang.toko_id, ctx.active_toko_id)))
+        .limit(1);
+    if (!kat) return new Response("Bad Request", { status: 400 });
+
     if (!barcode_barang || !barcode_barang.length) barcode_barang = null;
 
     const now = Date.now();
@@ -67,7 +75,7 @@ export default async function(req: Request, token: string) {
             barcode_barang,
             modified_ms: now
         })
-        .where(eq(barang.id, id))
+        .where(and(eq(barang.id, id), eq(barang.toko_id, ctx.active_toko_id)))
         .execute();
     } catch(e) {
         if (check_sql_is_duplicate_error(e)) return new Response("1", {status: 403});
@@ -75,7 +83,7 @@ export default async function(req: Request, token: string) {
         return new Response("Internal Server Error", {status: 500});
     }
     
-    global.sse_clients.broadcast(JSON.stringify({
+    global.sse_clients.broadcast_toko(ctx.active_toko_id, JSON.stringify({
         type: 2,
         code: "UPDATE_BARANG",
         data: {

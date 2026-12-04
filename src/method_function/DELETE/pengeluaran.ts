@@ -13,25 +13,19 @@
 ──────────────────────────────────────────────────────────────
 */
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { global } from "../../global";
+import { authorize_toko_request } from "../../utils/toko_scope";
 
 export default async function(req: Request, token: string) {
-    const user_info = await global.user_sessions.get(token);
-    if (!token || !user_info) return new Response("Unauthorized", {status: 401});
-            
+    const { ctx, error } = await authorize_toko_request(
+        token,
+        global.permissions.ADMINISTRATOR | global.permissions.MANAGE_PEMBUKUAN
+    );
+    if (error || !ctx) return error || new Response("0", { status: 403 });
+
     const db = global.database;
     const schema = global.schema;
-    const [res_role] = await db.select({permission_level: schema.roles.permission_level}).from(schema.roles).where(eq(schema.roles.id, user_info.role_id)).limit(1);
-    if (!res_role) return new Response("Internal Server Error", {status: 500});
-
-    if (!(
-        res_role.permission_level & (
-            global.permissions.ADMINISTRATOR |
-            global.permissions.MANAGE_PEMBUKUAN
-        )
-    )) return new Response("0", {status: 403});
-
     const user_input = new URLSearchParams(await req.text());
             
     const id = Number(user_input.get("id"));
@@ -49,7 +43,8 @@ export default async function(req: Request, token: string) {
             .where(and(
                 eq(schema.pembukuan.id, id),
                 eq(schema.pembukuan.tanggal_key, tanggal_key),
-                eq(schema.pembukuan.tipe, 1)
+                eq(schema.pembukuan.tipe, 1),
+                eq(schema.pembukuan.toko_id, ctx.active_toko_id)
             ))
         .limit(1);
 
@@ -59,11 +54,12 @@ export default async function(req: Request, token: string) {
                 .where(and(
                     eq(schema.pembukuan.id, id),
                     eq(schema.pembukuan.tanggal_key, tanggal_key),
-                    eq(schema.pembukuan.tipe, 1)
+                    eq(schema.pembukuan.tipe, 1),
+                    eq(schema.pembukuan.toko_id, ctx.active_toko_id)
                 ))
             .execute();
 
-            global.sse_clients.broadcast(JSON.stringify({
+            global.sse_clients.broadcast_toko(ctx.active_toko_id, JSON.stringify({
                 type: 5,
                 code: "DELETE_PENGELUARAN",
                 data: {

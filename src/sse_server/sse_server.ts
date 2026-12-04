@@ -15,11 +15,14 @@
 
 import { user_session_interface } from "../user_session/user_session";
 
+interface SseClient {
+    controller: ReadableStreamDefaultController;
+    user: user_session_interface;
+    toko_id: number;
+}
+
 export class sse_server {
-    private clients = new Map<
-        string,
-        Set<{ controller: ReadableStreamDefaultController }>
-    >();
+    private clients = new Map<string, Set<SseClient>>();
 
     private encoder = new TextEncoder();
     private ping = this.encoder.encode(":\n\n"); // ini buat ngirim ping nya
@@ -58,7 +61,7 @@ export class sse_server {
                     this.clients.set(id, set);
                 }
 
-                const client = { controller, user };
+                const client: SseClient = { controller, user, toko_id: Number(user.active_toko_id || 0) };
                 set.add(client);
 
                 cleanup = () => {
@@ -77,6 +80,15 @@ export class sse_server {
                 cleanup?.();
             }
         });
+    }
+
+    update_toko(id: string, toko_id: number) {
+        const set = this.clients.get(id);
+        if (!set) return;
+        for (const client of set) {
+            client.toko_id = toko_id;
+            client.user.active_toko_id = toko_id;
+        }
     }
 
     remove(id: string) {
@@ -108,6 +120,24 @@ export class sse_server {
         }
 
         if (set.size === 0) this.clients.delete(id);
+    }
+
+    broadcast_toko(toko_id: number, data: string) {
+        const payload = this.encoder.encode(`data: ${data}\n\n`);
+
+        for (const [id, set] of this.clients) {
+            for (const client of [...set]) {
+                if (client.toko_id !== toko_id) continue;
+                try {
+                    client.controller.enqueue(payload);
+                } catch {
+                    client.controller.close();
+                    set.delete(client);
+                }
+            }
+
+            if (set.size === 0) this.clients.delete(id);
+        }
     }
 
     broadcast(data: string) {

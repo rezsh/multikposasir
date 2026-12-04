@@ -155,6 +155,7 @@ class SseStore {
                   break;
                 case 'CHANGE_PROFILE':
                 case 'REFRESH_RP':
+                case 'REFRESH_TOKO':
                   this.status = 'online';
                   settle(true);
                   await auth.fetchProfile();
@@ -179,6 +180,7 @@ class SseStore {
               settle(true);
               if (data.type === 8 && data.code === 'UPDATE_TOKO_SETTING') {
                 auth.updatePublicInfo(data.data);
+                await auth.fetchProfile();
               }
             }
 

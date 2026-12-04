@@ -13,9 +13,22 @@
 ──────────────────────────────────────────────────────────────
 */
 
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { global } from "../../global";
 import { check_sql_is_duplicate_error, get_password_hash_only } from "../../utils/utils";
+import { get_admin_tokens } from "../../utils/toko_scope";
+
+function parseTokoIds(user_input: URLSearchParams): number[] {
+    const rawValues = user_input.getAll("toko_ids");
+    const ids = new Set<number>();
+    for (const val of rawValues) {
+        for (const part of val.split(",")) {
+            const n = Number(part.trim());
+            if (!Number.isNaN(n) && n > 0) ids.add(n);
+        }
+    }
+    return [...ids];
+}
 
 export default async function(req: Request, token: string) {
     const user_info = await global.user_sessions.get(token);
@@ -38,6 +51,7 @@ export default async function(req: Request, token: string) {
     const full_name = <string>user_input.get("full_name");
     const password = <string>user_input.get("password");
     const role_id = Number(user_input.get("role_id"));
+    let toko_ids = parseTokoIds(user_input);
 
     if (
         !username || !/^[a-z0-9_]+$/.test(username) || // kalo username nya mengandung diluar a to z, 0 to 9 dan _
@@ -45,6 +59,27 @@ export default async function(req: Request, token: string) {
         !password || password.length < 8 || // kalo misalnya password nya kurang dari 8 length nya
         isNaN(role_id) || !role_id // kalo misalnya username, full_name, password dan role_id nya ga ada
     ) return new Response("Bad Request", {status: 400});
+
+    const [targetRole] = await db
+        .select({ permission_level: schema.roles.permission_level })
+        .from(schema.roles)
+        .where(eq(schema.roles.id, role_id))
+        .limit(1);
+    if (!targetRole) return new Response("Bad Request", { status: 400 });
+
+    const isTargetAdmin = (Number(targetRole.permission_level) & global.permissions.ADMINISTRATOR) !== 0;
+
+    if (toko_ids.length > 0) {
+        const validStores = await db
+            .select({ id: schema.toko.id })
+            .from(schema.toko)
+            .where(inArray(schema.toko.id, toko_ids));
+        toko_ids = validStores.map((s: any) => Number(s.id));
+    }
+
+    if (!isTargetAdmin && toko_ids.length === 0) {
+        return new Response("2", { status: 400 }); // Minimal 1 toko wajib dipilih untuk role non-Admin
+    }
 
     const now = Date.now();
     try {
@@ -55,14 +90,24 @@ export default async function(req: Request, token: string) {
                 memoryCost: global.ph_memorycost,
             }),
         );
-        
-        await db.insert(schema.users).values({
-            username,
-            full_name,
-            password_hash: passwordHash,
-            role_id,
-            created_ms: now,
-            modified_ms: now
+
+        await db.transaction(async (trx: any) => {
+            const [insertedUser] = await trx.insert(schema.users).values({
+                username,
+                full_name,
+                password_hash: passwordHash,
+                role_id,
+                created_ms: now,
+                modified_ms: now
+            }).returning();
+
+            for (const tid of toko_ids) {
+                await trx.insert(schema.user_toko).values({
+                    user_id: Number(insertedUser.id),
+                    toko_id: tid,
+                    created_ms: now,
+                });
+            }
         });
     } catch (e) {
         if (check_sql_is_duplicate_error(e)) return new Response("1", {status: 403});
@@ -70,8 +115,8 @@ export default async function(req: Request, token: string) {
         return new Response("Internal Server Error", { status: 500 });
     }
 
-    for (const token of await global.user_sessions.get_ids_by_roleid(1)) {
-        global.sse_clients.send(token, JSON.stringify({
+    for (const adminToken of await get_admin_tokens()) {
+        global.sse_clients.send(adminToken, JSON.stringify({
             type: 1,
             code: "REFRESH_USERS"
         }))

@@ -33,9 +33,18 @@ export function getRequiredPermissionForPath(path: string): number | null {
   if (p === '/kasir') return Permissions.KASIR;
   if (p.startsWith('/barang/') || p === '/barang') return Permissions.MANAGE_BARANG;
   if (p.startsWith('/pembukuan/') || p === '/penjualan' || p === '/pengeluaran' || p === '/laporan') return Permissions.MANAGE_PEMBUKUAN;
-  if (p === '/users' || p === '/rp' || p === '/settings') return Permissions.ADMINISTRATOR;
+  if (p === '/users' || p === '/rp' || p === '/settings' || p === '/toko') return Permissions.ADMINISTRATOR;
   if (p === '/profile' || p === '/login') return null;
   return null;
+}
+
+export interface TokoInfo {
+  id: number;
+  nama: string;
+  deskripsi?: string;
+  alamat?: string;
+  telepon?: string;
+  is_active?: number;
 }
 
 export interface UserProfile {
@@ -46,6 +55,9 @@ export interface UserProfile {
   role_name: string;
   permission_level: number;
   profile_img?: string | null;
+  active_toko_id?: number;
+  active_toko?: TokoInfo;
+  toko_list?: TokoInfo[];
 }
 
 export interface StorePublicInfo {
@@ -110,6 +122,12 @@ class AuthStore {
   );
   isLoading = $state(true);
   isInitialized = $state(false);
+  tokoVersion = $state(0);
+
+  activeTokoId = $derived(this.user?.active_toko_id ?? this.user?.active_toko?.id ?? 0);
+  activeToko = $derived(this.user?.active_toko ?? null);
+  tokoList = $derived(this.user?.toko_list ?? []);
+  canSwitchToko = $derived(this.tokoList.length > 1);
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -200,6 +218,9 @@ class AuthStore {
         } catch {}
 
         this.user = userProfile;
+        if (userProfile?.active_toko) {
+          this.syncPublicInfoFromStore(userProfile.active_toko);
+        }
         if (typeof window !== 'undefined' && userProfile) {
           localStorage.setItem('kasirku_user', JSON.stringify(userProfile));
         }
@@ -247,7 +268,14 @@ class AuthStore {
     try {
       const data = await api.get<UserProfile>('/api/profile');
       const user = typeof data === 'string' ? JSON.parse(data) : data;
+      const prevTokoId = this.user?.active_toko_id;
       this.user = user;
+      if (user?.active_toko) {
+        this.syncPublicInfoFromStore(user.active_toko);
+      }
+      if (prevTokoId && user?.active_toko_id && prevTokoId !== user.active_toko_id) {
+        this.tokoVersion++;
+      }
       if (typeof window !== 'undefined' && user) {
         localStorage.setItem('kasirku_user', JSON.stringify(user));
       }
@@ -259,6 +287,36 @@ class AuthStore {
       }
       throw err;
     }
+  }
+
+  syncPublicInfoFromStore(store: TokoInfo) {
+    this.updatePublicInfo({
+      id: store.id,
+      name: store.nama || 'KasirKu',
+      desc: store.deskripsi || '',
+      address: store.alamat || '',
+      phone_num: store.telepon || '',
+    });
+  }
+
+  async switchToko(tokoId: number): Promise<boolean> {
+    const res = await api.post<{ active_toko_id: number; active_toko: TokoInfo }>('/api/switch_toko', {
+      toko_id: tokoId,
+    });
+    if (this.user && res?.active_toko) {
+      this.user = {
+        ...this.user,
+        active_toko_id: res.active_toko_id,
+        active_toko: res.active_toko,
+      };
+      this.syncPublicInfoFromStore(res.active_toko);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('kasirku_user', JSON.stringify(this.user));
+        window.dispatchEvent(new CustomEvent('toko:changed', { detail: { toko_id: res.active_toko_id } }));
+      }
+      this.tokoVersion++;
+    }
+    return true;
   }
 
   async fetchPublicInfo() {
@@ -345,12 +403,19 @@ class AuthStore {
       }
 
       this.user = userProfile;
+      if (userProfile?.active_toko) {
+        this.syncPublicInfoFromStore(userProfile.active_toko);
+      }
       if (typeof window !== 'undefined' && userProfile) {
         localStorage.setItem('kasirku_user', JSON.stringify(userProfile));
       }
 
       return true;
     } else if (res.status === 403) {
+      const errText = await res.text();
+      if (errText === 'NO_STORE_ASSIGNED') {
+        throw new Error('Akun Anda belum ditugaskan ke toko mana pun. Hubungi Administrator.');
+      }
       throw new Error('Username atau kata sandi tidak valid.');
     } else if (res.status === 429) {
       throw new Error('Terlalu banyak percobaan login. Mohon tunggu beberapa saat.');

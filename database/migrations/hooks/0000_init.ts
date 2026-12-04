@@ -14,6 +14,7 @@
 */
 
 import type { DatabaseType, MigrationDb, MigrationSchema } from "../../../src/database/migrate";
+import { sql } from "drizzle-orm";
 
 export default async function(db: MigrationDb, dbType: DatabaseType) {
     const schema = (await import(`../../../src/database/schema/${dbType}`)) as MigrationSchema;
@@ -94,12 +95,8 @@ export default async function(db: MigrationDb, dbType: DatabaseType) {
         }
     ]);
 
-    // ini buat inisialisasi kategori barang
-    await db.insert(schema.kategori_barang).values([
-        {
-            nama_kategori: "Tidak Ada",
-            created_ms: now,
-            modified_ms: now
-        }
-    ])
+    // ini buat inisialisasi kategori barang (gunakan kolom 0000_init agar aman sebelum migrasi 0002_multi_store berjalan)
+    const initKategoriQuery = sql`INSERT INTO kategori_barang (nama_kategori, created_ms, modified_ms) VALUES (${"Tidak Ada"}, ${now}, ${now})`;
+    if (typeof db.run === "function") db.run(initKategoriQuery);
+    else await db.execute(initKategoriQuery);
 }

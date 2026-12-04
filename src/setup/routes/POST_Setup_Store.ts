@@ -32,6 +32,9 @@ export async function POST_Setup_Store(req: Request) {
         await conn.query(`UPDATE settings SET value = ?, created_ms = ?, modified_ms = ? WHERE section = 'store' AND \`key\` = 'phone_num'`,
             [store_phone_num, now, now]
         );
+        await conn.query(`UPDATE toko SET nama = ?, deskripsi = ?, alamat = ?, telepon = ?, modified_ms = ? WHERE id = 1`,
+            [store_name || "Toko Utama", store_desc, store_address, store_phone_num, now]
+        );
     }
     else if (current_config.db_type === "postgresql") {
         const conn = current_config.temp.pg_conn;
@@ -48,6 +51,9 @@ export async function POST_Setup_Store(req: Request) {
         await conn.query(`UPDATE settings SET value = $1, created_ms = $2, modified_ms = $3 WHERE section = 'store' AND "key" = 'phone_num'`,
             [store_phone_num, now, now]
         );
+        await conn.query(`UPDATE toko SET nama = $1, deskripsi = $2, alamat = $3, telepon = $4, modified_ms = $5 WHERE id = 1`,
+            [store_name || "Toko Utama", store_desc, store_address, store_phone_num, now]
+        );
     }
     else if (current_config.db_type === "sqlite") {
         const conn = current_config.temp.sqlite_conn;
@@ -63,6 +69,9 @@ export async function POST_Setup_Store(req: Request) {
         );
         conn.run(`UPDATE settings SET value = ?, created_ms = ?, modified_ms = ? WHERE section = 'store' AND "key" = 'phone_num'`,
             [store_phone_num, now, now]
+        );
+        conn.run(`UPDATE toko SET nama = ?, deskripsi = ?, alamat = ?, telepon = ?, modified_ms = ? WHERE id = 1`,
+            [store_name || "Toko Utama", store_desc, store_address, store_phone_num, now]
         );
     }
     else {

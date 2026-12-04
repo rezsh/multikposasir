@@ -13,25 +13,19 @@
 ──────────────────────────────────────────────────────────────
 */
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { global } from "../../global";
+import { authorize_toko_request } from "../../utils/toko_scope";
 
 export default async function(req: Request, token: string) {
-    const user_info = await global.user_sessions.get(token);
-    if (!token || !user_info) return new Response("Unauthorized", {status: 401});
-    
+    const { ctx, error } = await authorize_toko_request(
+        token,
+        global.permissions.ADMINISTRATOR | global.permissions.MANAGE_BARANG
+    );
+    if (error || !ctx) return error || new Response("0", { status: 403 });
+
     const db = global.database;
     const schema = global.schema;
-    const [res_role] = await db.select({permission_level: schema.roles.permission_level}).from(schema.roles).where(eq(schema.roles.id, user_info.role_id)).limit(1);
-    if (!res_role) return new Response("Internal Server Error", {status: 500});
-    
-    if (!(
-        res_role.permission_level & (
-            global.permissions.ADMINISTRATOR |
-            global.permissions.MANAGE_BARANG
-        )
-    )) return new Response("0", {status: 403});
-    
     const user_input = new URLSearchParams(await req.text());
     
     const id = Number(user_input.get("id"));
@@ -40,13 +34,21 @@ export default async function(req: Request, token: string) {
     if (
         Number.isNaN(id) || !id
     ) return new Response("Bad Request", {status: 400});
-    
-    if (id === 1) return new Response("1", {status: 403});
+
+    const [kat] = await db
+        .select({ id: schema.kategori_barang.id, nama_kategori: schema.kategori_barang.nama_kategori })
+        .from(schema.kategori_barang)
+        .where(and(eq(schema.kategori_barang.id, id), eq(schema.kategori_barang.toko_id, ctx.active_toko_id)))
+        .limit(1);
+
+    if (!kat) return new Response("Not Found", { status: 404 });
+    if (id === 1 || kat.nama_kategori === "Tidak Ada") return new Response("1", {status: 403});
+
     if (!recursive) {
         const [res] = await db
             .select({exists: sql`1`.as('exists')})
             .from(schema.barang)
-            .where(eq(schema.barang.kategori_barang_id, id))
+            .where(and(eq(schema.barang.kategori_barang_id, id), eq(schema.barang.toko_id, ctx.active_toko_id)))
         .limit(1);
         
         if (res) return new Response("2", { status: 403 });
@@ -55,14 +57,14 @@ export default async function(req: Request, token: string) {
     try {
         await db
             .delete(schema.kategori_barang)
-            .where(eq(schema.kategori_barang.id, id))
+            .where(and(eq(schema.kategori_barang.id, id), eq(schema.kategori_barang.toko_id, ctx.active_toko_id)))
         .execute();
     } catch (e) {
         console.log("An error occured in DELETE Method at /kategori_barang:", e);
         return new Response("Internal Server Error", { status: 500 });
     }
     
-    global.sse_clients.broadcast(JSON.stringify({
+    global.sse_clients.broadcast_toko(ctx.active_toko_id, JSON.stringify({
         type: 3,
         code: "DELETE_KATEGORI",
         data: {

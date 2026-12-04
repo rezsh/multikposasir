@@ -491,6 +491,16 @@
     }
   });
 
+  let lastTokoVersion = auth.tokoVersion;
+  $effect(() => {
+    const v = auth.tokoVersion;
+    if (v !== lastTokoVersion) {
+      lastTokoVersion = v;
+      formKategoriId = null as any;
+      loadData();
+    }
+  });
+
   onDestroy(() => {
     if (unsubscribeSse) unsubscribeSse();
   });

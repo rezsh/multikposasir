@@ -47,27 +47,57 @@ async function load_methods(baseDir: string, rootDir: string, cache: Record<stri
     }
 }
 
+function is_truthy(val?: string): boolean {
+    return val === "1" || val?.toLowerCase() === "true";
+}
+
+function has_non_empty_env(val?: string): boolean {
+    return val !== undefined && val !== "";
+}
+
+function resolve_db_type(): string {
+    if (has_non_empty_env(Bun.env.DB_TYPE)) return Bun.env.DB_TYPE!.trim().toLowerCase();
+    if (has_non_empty_env(Bun.env.DATABASE_URL)) return "postgresql";
+    return "";
+}
+
 function check_env_file() {
-    const keys = [
-        "APP_LISTEN_PORT",
-        "APP_USE_TLS",
-        "DB_TYPE",
-        "DB_NAME",
-        "POSTGRES_HOST",
-        "POSTGRES_PORT",
-        "POSTGRES_USER",
-        "POSTGRES_PASSWORD",
-        "MYSQL_HOST",
-        "MYSQL_PORT",
-        "MYSQL_USER",
-        "MYSQL_PASSWORD",
-        "TLS_KEY_PATH",
-        "TLS_CERT_PATH",
-    ];
+    const dbType = resolve_db_type();
+    if (!dbType) return false;
 
-    for (const key of keys) if (Bun.env[key] === undefined) return false;
+    if (!has_non_empty_env(Bun.env.APP_LISTEN_PORT) && !has_non_empty_env(Bun.env.PORT)) {
+        return false;
+    }
 
-    return true;
+    if (is_truthy(Bun.env.APP_USE_TLS)) {
+        if (!has_non_empty_env(Bun.env.TLS_KEY_PATH) || !has_non_empty_env(Bun.env.TLS_CERT_PATH)) {
+            return false;
+        }
+    }
+
+    switch (dbType) {
+        case "sqlite":
+            return has_non_empty_env(Bun.env.DB_NAME);
+        case "postgresql":
+            if (has_non_empty_env(Bun.env.DATABASE_URL)) return true;
+            return (
+                has_non_empty_env(Bun.env.DB_NAME) &&
+                has_non_empty_env(Bun.env.POSTGRES_HOST || Bun.env.POSTGRESQL_HOST) &&
+                has_non_empty_env(Bun.env.POSTGRES_PORT || Bun.env.POSTGRESQL_PORT) &&
+                has_non_empty_env(Bun.env.POSTGRES_USER || Bun.env.POSTGRESQL_USER) &&
+                (Bun.env.POSTGRES_PASSWORD !== undefined || Bun.env.POSTGRESQL_PASSWORD !== undefined)
+            );
+        case "mysql":
+            return (
+                has_non_empty_env(Bun.env.DB_NAME) &&
+                has_non_empty_env(Bun.env.MYSQL_HOST) &&
+                has_non_empty_env(Bun.env.MYSQL_PORT) &&
+                has_non_empty_env(Bun.env.MYSQL_USER) &&
+                Bun.env.MYSQL_PASSWORD !== undefined
+            );
+        default:
+            return false;
+    }
 }
 
 async function update_old_db(db: any) {
@@ -224,17 +254,101 @@ async function update_old_db(db: any) {
     console.log("[LOG] Old database successfully ported to new Drizzle structure!");
 }
 
+async function ensure_initial_admin_and_store(global: any) {
+    const { and, eq } = await import("drizzle-orm");
+    const { get_password_hash_only } = await import("./src/utils/utils");
+    const db = global.database;
+    const schema = global.schema;
+
+    const [adminUser] = await db
+        .select({
+            id: schema.users.id,
+            username: schema.users.username,
+            password_hash: schema.users.password_hash,
+        })
+        .from(schema.users)
+        .where(eq(schema.users.id, 1))
+        .limit(1);
+
+    if (adminUser && !adminUser.password_hash) {
+        const rawPassword = Bun.env.ADMIN_PASSWORD || "admin123";
+        const adminUsername = (Bun.env.ADMIN_USERNAME || "").trim().toLowerCase();
+        const adminFullName = (Bun.env.ADMIN_FULL_NAME || "").trim();
+        const password_hash = get_password_hash_only(
+            Bun.password.hashSync(rawPassword, {
+                algorithm: "argon2id",
+                timeCost: global.ph_timecost,
+                memoryCost: global.ph_memorycost,
+            })
+        );
+
+        const updateData: Record<string, any> = {
+            password_hash,
+            modified_ms: Date.now(),
+        };
+        if (adminUsername && /^[a-z0-9_]+$/.test(adminUsername)) {
+            updateData.username = adminUsername;
+        }
+        if (adminFullName) {
+            updateData.full_name = adminFullName;
+        }
+
+        await db
+            .update(schema.users)
+            .set(updateData)
+            .where(eq(schema.users.id, adminUser.id));
+
+        console.log(
+            `[INIT] Administrator account initialized (username: ${updateData.username || adminUser.username}, ` +
+            `password: ${Bun.env.ADMIN_PASSWORD ? "from ADMIN_PASSWORD env" : '"admin123" (please change after login)'})`
+        );
+    }
+
+    const storeName = (Bun.env.STORE_NAME || "").trim();
+    if (storeName) {
+        const [primaryStore] = await db
+            .select({ id: schema.toko.id, nama: schema.toko.nama })
+            .from(schema.toko)
+            .where(eq(schema.toko.id, 1))
+            .limit(1);
+
+        if (primaryStore && primaryStore.nama === "Toko Utama") {
+            const now = Date.now();
+            await db
+                .update(schema.toko)
+                .set({ nama: storeName, modified_ms: now })
+                .where(eq(schema.toko.id, 1));
+            await db
+                .update(schema.settings)
+                .set({ value: storeName, modified_ms: now })
+                .where(and(eq(schema.settings.section, "store"), eq(schema.settings.key, "name")));
+        }
+    }
+}
+
 async function prepare() {
     console.log("[LOG] Preparing Server...");
 
     await mkdir("./profile_img", { recursive: true });
     const global = (await import("./src/global")).global;
 
+    const dbType = resolve_db_type();
+    if (dbType && !has_non_empty_env(Bun.env.DB_TYPE)) {
+        Bun.env.DB_TYPE = dbType;
+    }
+
     let check_old_db = 0;
 
-    switch(Bun.env.DB_TYPE) {
+    switch (dbType) {
         case "sqlite": {
-            if (!(await Bun.file(`database/${Bun.env.DB_NAME}.db`).exists())) {
+            await mkdir("./database", { recursive: true });
+            const dbPath = `database/${Bun.env.DB_NAME}.db`;
+            const allowAutoCreate =
+                is_truthy(Bun.env.AUTO_INIT_DB) ||
+                is_truthy(Bun.env.RENDER) ||
+                has_non_empty_env(Bun.env.ADMIN_PASSWORD);
+
+            if (!allowAutoCreate && !(await Bun.file(dbPath).exists())) {
                 throw new Error(
                     "Database configuration is invalid or the database file was not found. " +
                     "Please remove the .env file and restart the server to open the setup page."
@@ -244,7 +358,7 @@ async function prepare() {
             const { Database } = await import("bun:sqlite");
             const { drizzle } = await import("drizzle-orm/bun-sqlite");
 
-            const sqlite = new Database(`database/${Bun.env.DB_NAME}.db`);
+            const sqlite = new Database(dbPath);
             global.database = drizzle({ client: sqlite });
             global.schema = await import("./src/database/schema/sqlite");
 
@@ -264,7 +378,7 @@ async function prepare() {
             });
 
             global.database = drizzle({ client: pool });
-            global.schema = (await import("./src/database/schema/mysql")) as any; 
+            global.schema = (await import("./src/database/schema/mysql")) as any;
 
             const [rows] = await pool.query(`SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'kasirku' LIMIT 1`);
             check_old_db = (rows as any[]).length > 0 ? 1 : 0;
@@ -274,13 +388,32 @@ async function prepare() {
             const { Pool } = await import("pg");
             const { drizzle } = await import("drizzle-orm/node-postgres");
 
-            const pool = new Pool({
-                host: Bun.env.POSTGRES_HOST || Bun.env.POSTGRESQL_HOST,
-                port: Number(Bun.env.POSTGRES_PORT || Bun.env.POSTGRESQL_PORT),
-                user: Bun.env.POSTGRES_USER || Bun.env.POSTGRESQL_USER,
-                password: Bun.env.POSTGRES_PASSWORD || Bun.env.POSTGRESQL_PASSWORD,
-                database: Bun.env.DB_NAME
-            });
+            const connectionString = Bun.env.DATABASE_URL;
+            const sslMode = (Bun.env.POSTGRES_SSL || "").trim().toLowerCase();
+            const shouldUseSsl =
+                sslMode === "true" ||
+                sslMode === "require" ||
+                sslMode === "no-verify" ||
+                (sslMode !== "false" && (
+                    is_truthy(Bun.env.RENDER) ||
+                    Boolean(connectionString && /sslmode=|\.render\.com|\.neon\.tech|\.supabase\.co/i.test(connectionString))
+                ));
+
+            const poolConfig: any = connectionString
+                ? { connectionString }
+                : {
+                    host: Bun.env.POSTGRES_HOST || Bun.env.POSTGRESQL_HOST,
+                    port: Number(Bun.env.POSTGRES_PORT || Bun.env.POSTGRESQL_PORT || 5432),
+                    user: Bun.env.POSTGRES_USER || Bun.env.POSTGRESQL_USER,
+                    password: Bun.env.POSTGRES_PASSWORD || Bun.env.POSTGRESQL_PASSWORD,
+                    database: Bun.env.DB_NAME
+                };
+
+            if (shouldUseSsl) {
+                poolConfig.ssl = { rejectUnauthorized: false };
+            }
+
+            const pool = new Pool(poolConfig);
             global.database = drizzle({ client: pool });
             global.schema = (await import("./src/database/schema/postgresql")) as any;
 
@@ -290,7 +423,7 @@ async function prepare() {
             break;
         }
         default: {
-            console.log("[ERROR] Unknown database type:", Bun.env.DB_TYPE);
+            console.log("[ERROR] Unknown database type:", dbType);
             process.exit(0);
         }
     }
@@ -298,8 +431,9 @@ async function prepare() {
     await load_methods("./src/method_function", "./src/method_function", global.method_cache);
 
     if (check_old_db) await update_old_db(global.database); // kita harus update old db nya jadi new db structure (yaitu ada drizzle loh ya)
-    await migrate_up(global.database, Bun.env.DB_TYPE as any);
-    
+    await migrate_up(global.database, dbType as any);
+    await ensure_initial_admin_and_store(global);
+
     console.log("[LOG] All ready!");
 }
 

@@ -17,7 +17,10 @@
   import DatePicker from '../components/ui/DatePicker.svelte';
   import TablePagination from '../components/ui/TablePagination.svelte';
   import Input from '../components/ui/Input.svelte';
+  import TokoScopeFilter from '../components/ui/TokoScopeFilter.svelte';
+  import TokoScopeBanner from '../components/ui/TokoScopeBanner.svelte';
   import { formatRupiah, formatNumber, formatDate } from '../utils/format';
+  import { buildTokoScopeParam, getTokoFilterMeta, type TokoFilterValue } from '../utils/tokoFilter';
   import {
     LayoutDashboard,
     ShoppingBag,
@@ -35,18 +38,32 @@
     Layers,
     ArrowRight,
     ChevronDown,
-    Check
+    Check,
+    Store
   } from 'lucide-svelte';
+
+  interface PerTokoOverviewItem {
+    toko_id: number;
+    nama_toko: string;
+    transaksi_count: number;
+    total_barang: number;
+    total_harga_modal: number;
+    total_harga_jual: number;
+    jumlah_uang: number;
+  }
 
   interface TotalInfo {
     total_barang: number | null;
     total_harga_modal: number | null;
     total_harga_jual: number | null;
     jumlah_uang: number | null; // Pengeluaran
+    per_toko?: PerTokoOverviewItem[];
   }
 
   interface BarangKosong {
     id?: number;
+    toko_id?: number;
+    nama_toko?: string;
     nama_barang: string;
     stok_barang?: number;
   }
@@ -56,6 +73,9 @@
     jumlah: number;
   }
 
+  let viewScope = $state<TokoFilterValue>('active');
+  const filterMeta = $derived(getTokoFilterMeta(viewScope, auth.activeToko, auth.tokoList));
+  const perTokoOverview = $derived(totalInfo.per_toko ?? []);
   let loading = $state(true);
   let refreshing = $state(false);
   let lastSyncedTime = $state<string>('');
@@ -145,7 +165,8 @@
   async function fetchTotalInfo() {
     try {
       const key = getTodayKey();
-      const res = await api.get<TotalInfo>(`/api/info_total?tanggal_key=${key}`);
+      const scopeParam = buildTokoScopeParam(viewScope, '&');
+      const res = await api.get<TotalInfo>(`/api/info_total?tanggal_key=${key}${scopeParam}`);
       totalInfo = res;
     } catch (err) {
       console.error('Error fetching total info:', err);
@@ -154,7 +175,8 @@
 
   async function fetchBarangKosong() {
     try {
-      const res = await api.get<BarangKosong[]>('/api/barang_kosong');
+      const scopeParam = buildTokoScopeParam(viewScope, '?');
+      const res = await api.get<BarangKosong[]>(`/api/barang_kosong${scopeParam}`);
       barangKosong = Array.isArray(res) ? res : [];
     } catch (err) {
       console.error('Error fetching barang kosong:', err);
@@ -166,8 +188,9 @@
     try {
       const startKey = dateToKey(startDate);
       const endKey = dateToKey(endDate);
+      const scopeParam = buildTokoScopeParam(viewScope, '&');
       const res = await api.get<BarangTerjualItem[]>(
-        `/api/penjualan_item_tanggal?tanggal_start=${startKey}&tanggal_end=${endKey}`
+        `/api/penjualan_item_tanggal?tanggal_start=${startKey}&tanggal_end=${endKey}${scopeParam}`
       );
       barangTerjualList = Array.isArray(res) ? res : [];
     } catch (err) {
@@ -224,7 +247,7 @@
     // Listen to real-time events from SSE
     unsubscribeSse = sse.subscribe((event) => {
       // type 4 = TAMBAH_PENJUALAN (kasir), type 5 = TAMBAH_PENGELUARAN
-      if (event.type === 4 || event.type === 5) {
+      if (event.type === 4 || event.type === 5 || (viewScope !== 'active' && event.code === 'TOKO_DATA_CHANGED')) {
         fetchTotalInfo();
         fetchBarangTerjualTanggal();
         const now = new Date();
@@ -234,6 +257,23 @@
         fetchBarangKosong();
       }
     });
+  });
+
+  function applyTokoFilter(next: TokoFilterValue) {
+    viewScope = next;
+    loadAll();
+  }
+
+  let lastTokoVersion = auth.tokoVersion;
+  $effect(() => {
+    const v = auth.tokoVersion;
+    if (v !== lastTokoVersion) {
+      lastTokoVersion = v;
+      if (auth.activeTokoId !== null && String(viewScope) === String(auth.activeTokoId)) {
+        viewScope = 'active';
+      }
+      if (viewScope === 'active') loadAll();
+    }
   });
 
   onDestroy(() => {
@@ -260,6 +300,10 @@
 
     <!-- Quick Action Controls -->
     <div class="flex flex-wrap items-center gap-2">
+      <TokoScopeFilter
+        bind:value={viewScope}
+        onchange={applyTokoFilter}
+      />
       <Button
         variant="secondary"
         size="sm"
@@ -272,12 +316,28 @@
     </div>
   </div>
 
+  <!-- Active Filter Indicator Banner -->
+  <TokoScopeBanner
+    bind:value={viewScope}
+    onreset={() => applyTokoFilter('active')}
+  />
+
   <!-- Financial Overview Panel (50% Left / 50% Right Split & Collapsible) -->
   <div class="rounded-xl border border-neutral-200/90 dark:border-neutral-800 bg-[var(--bg-surface)] shadow-xs overflow-hidden">
     <!-- Header with Action -->
     <div class="px-5 py-3 border-b border-neutral-200/90 dark:border-neutral-800 flex items-center justify-between gap-3 bg-neutral-50/60 dark:bg-neutral-900/40">
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-2 flex-wrap">
         <h2 class="text-xs font-bold text-neutral-900 dark:text-neutral-100 uppercase tracking-wider">Overview Finansial</h2>
+        {#if filterMeta.isFiltered}
+          <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--brand-soft)] text-[var(--brand-ink)] border border-[var(--brand)]/35">
+            <span class="w-1.5 h-1.5 rounded-full bg-[var(--brand)]"></span>
+            {filterMeta.badgeLabel}
+          </span>
+        {:else if auth.activeToko?.nama && (auth.can(Permissions.ADMINISTRATOR) || auth.canSwitchToko)}
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
+            {auth.activeToko.nama}
+          </span>
+        {/if}
       </div>
 
       <div class="flex items-center gap-3">
@@ -415,6 +475,97 @@
     {/if}
   </div>
 
+  <!-- Per-Store Breakdown Panel (Shown when Semua Toko filter is active) -->
+  {#if filterMeta.isAll}
+    <div class="rounded-xl border border-[var(--brand)]/35 bg-[var(--bg-surface)] shadow-xs overflow-hidden">
+      <div class="px-5 py-3 border-b border-[var(--border-subtle)] bg-[var(--brand-soft)]/60 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <div class="w-6 h-6 rounded-md bg-[var(--brand)] text-[var(--accent-fg)] flex items-center justify-center shrink-0">
+            <Store class="w-3.5 h-3.5" />
+          </div>
+          <div>
+            <h2 class="text-xs font-bold text-[var(--text-primary)] uppercase tracking-wider">Ringkasan per Toko (Hari Ini)</h2>
+            <p class="text-[11px] text-[var(--text-secondary)]">Kontribusi masing-masing toko terhadap total gabungan hari ini</p>
+          </div>
+        </div>
+        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--bg-surface)] text-[var(--brand-ink)] border border-[var(--brand)]/30 tabular-nums">
+          {perTokoOverview.length || auth.tokoList.length} Toko
+        </span>
+      </div>
+
+      {#if loading}
+        <div class="p-4 space-y-2">
+          <Skeleton class="h-9 w-full" />
+          <Skeleton class="h-9 w-full" />
+        </div>
+      {:else if perTokoOverview.length === 0}
+        <div class="px-5 py-6 text-center text-xs text-[var(--text-muted)]">
+          Belum ada data rincian per toko.
+        </div>
+      {:else}
+        <div class="overflow-x-auto">
+          <table class="w-full text-xs border-collapse min-w-[680px]">
+            <thead class="bg-[var(--bg-subtle)] border-b border-[var(--border-subtle)] text-[var(--text-muted)] text-[11px] font-medium">
+              <tr>
+                <th class="px-4 py-2.5 text-left">Nama Toko</th>
+                <th class="px-4 py-2.5 text-center">Transaksi</th>
+                <th class="px-4 py-2.5 text-right">Omzet</th>
+                <th class="px-4 py-2.5 text-right">Pengeluaran</th>
+                <th class="px-4 py-2.5 text-right">Laba Kotor</th>
+                <th class="px-4 py-2.5 text-right">Laba Bersih</th>
+                <th class="px-4 py-2.5 text-right w-28">Aksi</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[var(--border-subtle)]">
+              {#each perTokoOverview as row (row.toko_id)}
+                {@const rowLabaKotor = row.total_harga_jual - row.total_harga_modal}
+                {@const rowLabaBersih = rowLabaKotor - row.jumlah_uang}
+                {@const isActiveStore = Number(row.toko_id) === Number(auth.activeTokoId)}
+                <tr class="hover:bg-[var(--bg-hover)]/60 transition-colors">
+                  <td class="px-4 py-3 font-medium text-[var(--text-primary)]">
+                    <div class="flex items-center gap-2">
+                      <span class="truncate">{row.nama_toko}</span>
+                      {#if isActiveStore}
+                        <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-neutral-200/80 dark:bg-neutral-700/80 text-[var(--text-secondary)] shrink-0">
+                          Aktif
+                        </span>
+                      {/if}
+                    </div>
+                  </td>
+                  <td class="px-4 py-3 text-center tabular-nums text-[var(--text-secondary)]">
+                    {formatNumber(row.transaksi_count)} <span class="text-[10px] text-[var(--text-muted)]">({formatNumber(row.total_barang)} unit)</span>
+                  </td>
+                  <td class="px-4 py-3 text-right tabular-nums font-semibold text-[var(--text-primary)]">
+                    {formatRupiah(row.total_harga_jual)}
+                  </td>
+                  <td class="px-4 py-3 text-right tabular-nums text-red-600 dark:text-red-400">
+                    -{formatRupiah(row.jumlah_uang)}
+                  </td>
+                  <td class="px-4 py-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400 font-medium">
+                    +{formatRupiah(rowLabaKotor)}
+                  </td>
+                  <td class="px-4 py-3 text-right tabular-nums font-bold {rowLabaBersih >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}">
+                    {rowLabaBersih >= 0 ? '+' : ''}{formatRupiah(rowLabaBersih)}
+                  </td>
+                  <td class="px-4 py-3 text-right">
+                    <button
+                      type="button"
+                      onclick={() => applyTokoFilter(isActiveStore ? 'active' : String(row.toko_id))}
+                      class="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] font-medium text-[var(--brand-ink)] transition-colors cursor-pointer"
+                    >
+                      <span>Fokus</span>
+                      <ArrowRight class="w-3 h-3" />
+                    </button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+    </div>
+  {/if}
+
   <!-- Content Split: Stock Alert & Date Range Explorer -->
   <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
     <!-- Left 1 Col: Peringatan Stok Habis -->
@@ -488,6 +639,9 @@
                         </td>
                         <td class="py-2.5 px-3 font-medium text-neutral-900 dark:text-neutral-100 text-xs">
                           <span class="line-clamp-1" title={item.nama_barang}>{item.nama_barang}</span>
+                          {#if filterMeta.isFiltered && item.nama_toko}
+                            <span class="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-medium bg-[var(--brand-soft)] text-[var(--brand-ink)] border border-[var(--brand)]/25 mt-0.5">{item.nama_toko}</span>
+                          {/if}
                         </td>
                         <td class="py-2.5 px-3 text-center">
                           <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900">

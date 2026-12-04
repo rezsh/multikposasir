@@ -15,23 +15,17 @@
 
 import { eq, and } from "drizzle-orm";
 import { global } from "../../global";
+import { authorize_toko_request } from "../../utils/toko_scope";
 
 export default async function(req: Request, token: string) {
-    const user_info = await global.user_sessions.get(token);
-    if (!token || !user_info) return new Response("Unauthorized", {status: 401});
+    const { ctx, error } = await authorize_toko_request(
+        token,
+        global.permissions.ADMINISTRATOR | global.permissions.MANAGE_PEMBUKUAN
+    );
+    if (error || !ctx) return error || new Response("0", { status: 403 });
 
     const db = global.database;
-    const { roles, pembukuan } = global.schema;
-    const res_role = await db.select({ permission_level: roles.permission_level }).from(roles).where(eq(roles.id, user_info.role_id)).limit(1).then((r: any) => r[0]);
-    if (!res_role) return new Response("Internal Server Error", {status: 500});
-
-    if (!(
-        res_role.permission_level & (
-            global.permissions.ADMINISTRATOR |
-            global.permissions.MANAGE_PEMBUKUAN
-        )
-    )) return new Response("0", {status: 403});
-
+    const { pembukuan } = global.schema;
     const user_input = new URLSearchParams(await req.text());
 
     const id = Number(user_input.get("id"));
@@ -46,9 +40,20 @@ export default async function(req: Request, token: string) {
         Number.isNaN(nominal) || !nominal
     ) return new Response("Bad Request", {status: 400});
 
-    let res;
+    const [existing] = await db
+        .select({ id: pembukuan.id })
+        .from(pembukuan)
+        .where(and(
+            eq(pembukuan.id, id),
+            eq(pembukuan.tanggal_key, tanggal_key),
+            eq(pembukuan.tipe, 1),
+            eq(pembukuan.toko_id, ctx.active_toko_id)
+        ))
+        .limit(1);
+    if (!existing) return new Response("Not Found", { status: 404 });
+
     try {
-        res = await db
+        await db
             .update(pembukuan)
             .set({
                 deskripsi,
@@ -58,7 +63,8 @@ export default async function(req: Request, token: string) {
             .where(and(
                 eq(pembukuan.id, id),
                 eq(pembukuan.tanggal_key, tanggal_key),
-                eq(pembukuan.tipe, 1)
+                eq(pembukuan.tipe, 1),
+                eq(pembukuan.toko_id, ctx.active_toko_id)
             ))
         .execute();
     } catch(e) {
@@ -66,16 +72,14 @@ export default async function(req: Request, token: string) {
         return new Response("Internal Server Error", {status: 500});
     }
 
-    if (res.changes > 0n) {
-        global.sse_clients.broadcast(JSON.stringify({
-            type: 5,
-            code: "UPDATE_PENGELUARAN",
-            data: {
-                id,
-                tanggal_key
-            }
-        }));
-    }
+    global.sse_clients.broadcast_toko(ctx.active_toko_id, JSON.stringify({
+        type: 5,
+        code: "UPDATE_PENGELUARAN",
+        data: {
+            id,
+            tanggal_key
+        }
+    }));
 
     return new Response("", {status: 200});
 }

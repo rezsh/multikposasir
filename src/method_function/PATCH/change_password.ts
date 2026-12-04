@@ -67,7 +67,11 @@ export default async function(req: Request, token: string) {
         
         await global.user_sessions.revoke_all_by_userid(user_info.user_id);
         
-        const token_gen = <string>await global.user_sessions.add(user_info.user_id, user_info.role_id);
+        const token_gen = <string>await global.user_sessions.add(
+            user_info.user_id,
+            user_info.role_id,
+            user_info.active_toko_id || 1
+        );
         
         return new Response(token_gen, {
             headers: {

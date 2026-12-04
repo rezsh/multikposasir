@@ -15,6 +15,8 @@
   import Skeleton from '../../components/ui/Skeleton.svelte';
   import DatePicker from '../../components/ui/DatePicker.svelte';
   import TablePagination from '../../components/ui/TablePagination.svelte';
+  import TokoScopeFilter from '../../components/ui/TokoScopeFilter.svelte';
+  import TokoScopeBanner from '../../components/ui/TokoScopeBanner.svelte';
   import {
     formatRupiah,
     formatIDR,
@@ -26,6 +28,7 @@
     formatTanggalKey,
     getTanggalKey
   } from '../../utils/format';
+  import { buildTokoScopeParam, getTokoFilterMeta, type TokoFilterValue } from '../../utils/tokoFilter';
   import {
     TrendingDown,
     Plus,
@@ -47,6 +50,8 @@
 
   export interface PengeluaranItem {
     id: number;
+    toko_id?: number;
+    nama_toko?: string;
     tipe: number;
     deskripsi: string;
     jumlah_uang: number;
@@ -57,6 +62,8 @@
   }
 
   let pengeluaranList = $state<PengeluaranItem[]>([]);
+  let viewScope = $state<TokoFilterValue>('active');
+  const filterMeta = $derived(getTokoFilterMeta(viewScope, auth.activeToko, auth.tokoList));
   let loading = $state(true);
   let searchQuery = $state('');
 
@@ -107,9 +114,10 @@
     try {
       const startKey = getTanggalKey(startDate);
       const endKey = getTanggalKey(endDate);
+      const scopeParam = buildTokoScopeParam(viewScope, '&');
 
       let res: any;
-      res = await api.get(`/api/pengeluaran?tanggal_start=${startKey}&tanggal_end=${endKey}`);
+      res = await api.get(`/api/pengeluaran?tanggal_start=${startKey}&tanggal_end=${endKey}${scopeParam}`);
 
       const list = typeof res === 'string' ? JSON.parse(res) : (Array.isArray(res) ? res : []);
       pengeluaranList = list;
@@ -282,10 +290,27 @@
 
     unsubscribeSSE = sse.subscribe((event) => {
       // type 5 is PENGELUARAN event (TAMBAH_PENGELUARAN, UPDATE_PENGELUARAN, DELETE_PENGELUARAN)
-      if (event.type === 5) {
+      if (event.type === 5 || (viewScope !== 'active' && event.code === 'TOKO_DATA_CHANGED')) {
         fetchData();
       }
     });
+  });
+
+  function applyTokoFilter(next: TokoFilterValue) {
+    viewScope = next;
+    fetchData();
+  }
+
+  let lastTokoVersion = auth.tokoVersion;
+  $effect(() => {
+    const v = auth.tokoVersion;
+    if (v !== lastTokoVersion) {
+      lastTokoVersion = v;
+      if (auth.activeTokoId !== null && String(viewScope) === String(auth.activeTokoId)) {
+        viewScope = 'active';
+      }
+      if (viewScope === 'active') fetchData();
+    }
   });
 
   onDestroy(() => {
@@ -303,7 +328,11 @@
       </h1>
     </div>
 
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-2 flex-wrap">
+      <TokoScopeFilter
+        bind:value={viewScope}
+        onchange={applyTokoFilter}
+      />
       <Button
         variant="secondary"
         size="sm"
@@ -325,6 +354,12 @@
       </Button>
     </div>
   </div>
+
+  <!-- Active Filter Indicator Banner -->
+  <TokoScopeBanner
+    bind:value={viewScope}
+    onreset={() => applyTokoFilter('active')}
+  />
 
   <!-- Filter & Controls Toolbar -->
   <div class="space-y-3">
@@ -486,7 +521,12 @@
                 <td class="px-4 py-3 font-medium text-neutral-900 dark:text-neutral-100 text-xs">
                   <div class="flex items-center gap-2">
                     <FileText class="w-3.5 h-3.5 text-neutral-400 shrink-0" />
-                    <span>{item.deskripsi}</span>
+                    <div>
+                      <span>{item.deskripsi}</span>
+                      {#if filterMeta.isFiltered && item.nama_toko}
+                        <span class="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-medium bg-[var(--brand-soft)] text-[var(--brand-ink)] border border-[var(--brand)]/25 mt-0.5">{item.nama_toko}</span>
+                      {/if}
+                    </div>
                   </div>
                 </td>
 

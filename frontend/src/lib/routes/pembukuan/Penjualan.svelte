@@ -16,6 +16,8 @@
   import DatePicker from '../../components/ui/DatePicker.svelte';
   import TablePagination from '../../components/ui/TablePagination.svelte';
   import Avatar from '../../components/ui/Avatar.svelte';
+  import TokoScopeFilter from '../../components/ui/TokoScopeFilter.svelte';
+  import TokoScopeBanner from '../../components/ui/TokoScopeBanner.svelte';
   import {
     formatRupiah,
     formatNumber,
@@ -24,6 +26,7 @@
     formatTanggalKey,
     getTanggalKey
   } from '../../utils/format';
+  import { buildTokoScopeParam, getTokoFilterMeta, type TokoFilterValue } from '../../utils/tokoFilter';
   import { renderReceiptHtml, type StoreInfo } from '../../utils/receipt';
   import type { ReceiptData } from '../../components/pos/PaymentModal.svelte';
   import ReceiptModal from '../../components/pos/ReceiptModal.svelte';
@@ -63,6 +66,8 @@
     modified_ms: number;
     nama_kasir: string | null;
     kasir_profile_img?: string | null;
+    toko_id?: number;
+    nama_toko?: string | null;
   }
 
   export interface PenjualanItemDetail {
@@ -74,6 +79,8 @@
     created_ms: number;
   }
 
+  let viewScope = $state<TokoFilterValue>('active');
+  const filterMeta = $derived(getTokoFilterMeta(viewScope, auth.activeToko, auth.tokoList));
   let penjualanList = $state<PenjualanItem[]>([]);
   let loading = $state(true);
   let searchQuery = $state('');
@@ -134,9 +141,10 @@
     try {
       const startKey = getTanggalKey(startDate);
       const endKey = getTanggalKey(endDate);
+      const scopeParam = buildTokoScopeParam(viewScope, '&');
 
       let res: any;
-      res = await api.get(`/api/penjualan?tanggal_start=${startKey}&tanggal_end=${endKey}`);
+      res = await api.get(`/api/penjualan?tanggal_start=${startKey}&tanggal_end=${endKey}${scopeParam}`);
 
       const list = typeof res === 'string' ? JSON.parse(res) : (Array.isArray(res) ? res : []);
       penjualanList = list;
@@ -179,8 +187,8 @@
     let itemsToUse = detailItems;
     if (!selectedPenjualan || targetItem.id !== selectedPenjualan.id || detailItems.length === 0) {
       try {
-        const res = await api.get<{ items: PenjualanItemDetail[] } | PenjualanItemDetail[]>(`/api/penjualan/${targetItem.id}`);
-        const parsed = Array.isArray(res) ? res : res?.items || [];
+        const res = await api.get<PenjualanItemDetail[]>(`/api/penjualan_item?penjualan_id=${targetItem.id}`);
+        const parsed = Array.isArray(res) ? res : [];
         itemsToUse = parsed;
       } catch (err) {
         console.error('Failed to load transaction details for receipt:', err);
@@ -300,8 +308,7 @@
     auth.fetchPublicInfo();
 
     unsubscribeSSE = sse.subscribe((event) => {
-      // type 2 is TRANSACTION / CHECKOUT event
-      if (event.type === 2) {
+      if (event.type === 4 || event.type === 2 || (viewScope !== 'active' && event.code === 'TOKO_DATA_CHANGED')) {
         fetchData();
       }
       if (event?.code === 'UPDATE_STRUK_SETTING') {
@@ -310,6 +317,24 @@
         }
       }
     });
+  });
+
+  function applyTokoFilter(next: TokoFilterValue) {
+    viewScope = next;
+    fetchData();
+  }
+
+  let lastTokoVersion = auth.tokoVersion;
+  $effect(() => {
+    const v = auth.tokoVersion;
+    if (v !== lastTokoVersion) {
+      lastTokoVersion = v;
+      checkReceiptSetting();
+      if (auth.activeTokoId !== null && String(viewScope) === String(auth.activeTokoId)) {
+        viewScope = 'active';
+      }
+      if (viewScope === 'active') fetchData();
+    }
   });
 
   onDestroy(() => {
@@ -327,7 +352,11 @@
       </h1>
     </div>
 
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-2 flex-wrap">
+      <TokoScopeFilter
+        bind:value={viewScope}
+        onchange={applyTokoFilter}
+      />
       <Button
         variant="secondary"
         size="sm"
@@ -340,6 +369,12 @@
       </Button>
     </div>
   </div>
+
+  <!-- Active Filter Indicator Banner -->
+  <TokoScopeBanner
+    bind:value={viewScope}
+    onreset={() => applyTokoFilter('active')}
+  />
 
   <!-- Filter & Controls Toolbar -->
   <div class="space-y-3">
@@ -565,6 +600,9 @@
                       {/if}
                     </button>
                   </div>
+                  {#if filterMeta.isFiltered && item.nama_toko}
+                    <span class="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-medium bg-[var(--brand-soft)] text-[var(--brand-ink)] border border-[var(--brand)]/25 mt-1">{item.nama_toko}</span>
+                  {/if}
                 </td>
 
                 <!-- Waktu -->

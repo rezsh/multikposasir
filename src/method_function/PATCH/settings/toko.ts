@@ -15,78 +15,85 @@
 
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { global } from "../../../global";
+import { authorize_toko_request, get_admin_tokens } from "../../../utils/toko_scope";
 
 export default async function(req: Request, token: string) {
-    const user_info = await global.user_sessions.get(token);
-    if (!token || !user_info) return new Response("Unauthorized", {status: 401});
-    
-    const db = global.database;
-    const { roles, settings } = global.schema;
-    const res_role = await db.select({ permission_level: roles.permission_level }).from(roles).where(eq(roles.id, user_info.role_id)).limit(1).then((r: any) => r[0]);
-    if (!res_role) return new Response("Internal Server Error", {status: 500});
+    const { ctx, error } = await authorize_toko_request(token, global.permissions.ADMINISTRATOR);
+    if (error || !ctx) return error || new Response("0", { status: 403 });
 
-    if (!(
-        res_role.permission_level & (
-            global.permissions.ADMINISTRATOR
-        )
-    )) return new Response("0", {status: 403});
-    
     const user_input = new URLSearchParams(await req.text());
 
-    const nama_toko = user_input.get("nama_toko");
-    const deskripsi_toko = user_input.get("deskripsi_toko");
-    const alamat_toko = user_input.get("alamat_toko");
-    const telepon_toko = user_input.get("telepon_toko");
+    const nama_toko = (user_input.get("nama_toko") || "").trim();
+    const deskripsi_toko = user_input.get("deskripsi_toko") ?? "";
+    const alamat_toko = user_input.get("alamat_toko") ?? "";
+    const telepon_toko = user_input.get("telepon_toko") ?? "";
 
     const phoneRegex = /^[0-9+\-\s()]+$/;
 
-    if (telepon_toko && !phoneRegex.test(telepon_toko.trim())) {
-        return new Response("Bad Request", {
-            status: 400
-        });
+    if (!nama_toko || (telepon_toko && !phoneRegex.test(telepon_toko.trim()))) {
+        return new Response("Bad Request", { status: 400 });
     }
 
+    const db = global.database;
+    const { toko, settings } = global.schema;
     const now = Date.now();
+    const targetTokoId = ctx.active_toko_id;
 
     await db
-        .update(settings)
+        .update(toko)
         .set({
-            value: sql`
-                CASE ${settings.key}
-                    WHEN 'name' THEN ${nama_toko}
-                    WHEN 'desc' THEN ${deskripsi_toko}
-                    WHEN 'address' THEN ${alamat_toko}
-                    WHEN 'phone_num' THEN ${telepon_toko}
-                    ELSE ${settings.value}
-                END
-            `,
+            nama: nama_toko,
+            deskripsi: deskripsi_toko,
+            alamat: alamat_toko,
+            telepon: telepon_toko,
             modified_ms: now,
         })
-        .where(
-            and(
-                eq(settings.section, "store"),
-                inArray(settings.key, [
-                    "name",
-                    "desc",
-                    "address",
-                    "phone_num",
-                ])
+        .where(eq(toko.id, targetTokoId));
+
+    if (targetTokoId === 1) {
+        await db
+            .update(settings)
+            .set({
+                value: sql`
+                    CASE ${settings.key}
+                        WHEN 'name' THEN ${nama_toko}
+                        WHEN 'desc' THEN ${deskripsi_toko}
+                        WHEN 'address' THEN ${alamat_toko}
+                        WHEN 'phone_num' THEN ${telepon_toko}
+                        ELSE ${settings.value}
+                    END
+                `,
+                modified_ms: now,
+            })
+            .where(
+                and(
+                    eq(settings.section, "store"),
+                    inArray(settings.key, ["name", "desc", "address", "phone_num"])
+                )
             )
-        )
-    .execute();
+            .execute();
+    }
 
-    global.sse_clients.broadcast(JSON.stringify({
-        type: 8,
-        code: "UPDATE_TOKO_SETTING",
-        data: {
-            store: {
-                name: nama_toko,
-                description: deskripsi_toko,
-                address: alamat_toko,
-                no_phone: telepon_toko
-            }
-        }
-    }));
+    global.sse_clients.broadcast_toko(
+        targetTokoId,
+        JSON.stringify({
+            type: 8,
+            code: "UPDATE_TOKO_SETTING",
+            data: {
+                store: {
+                    id: targetTokoId,
+                    name: nama_toko,
+                    description: deskripsi_toko,
+                    address: alamat_toko,
+                    no_phone: telepon_toko,
+                },
+            },
+        })
+    );
 
-    return new Response("", {status: 200});
+    for (const adminToken of await get_admin_tokens()) {
+        global.sse_clients.send(adminToken, JSON.stringify({ type: 1, code: "REFRESH_TOKO" }));
+    }
+
+    return new Response("", { status: 200 });
 }

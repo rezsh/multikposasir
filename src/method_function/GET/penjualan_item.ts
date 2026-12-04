@@ -15,16 +15,15 @@
 
 import { user_session_interface } from "../../user_session/user_session";
 import { global } from "../../global";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
+import { get_user_toko_context } from "../../utils/toko_scope";
 
 export default async function(req: Request, url: URL, user_info: user_session_interface) {
-    const db = global.database;
-    const { roles, penjualan_item } = global.schema;
-    const [res_role] = await db.select({ permission_level: roles.permission_level }).from(roles).where(eq(roles.id, user_info.role_id)).limit(1);
-    if (!res_role) return new Response("Internal Server Error", {status: 500});
+    const { ctx, error } = await get_user_toko_context(user_info);
+    if (error || !ctx) return error || new Response("0", { status: 403 });
 
     if (!(
-        res_role.permission_level & (
+        ctx.permission_level & (
             global.permissions.ADMINISTRATOR |
             global.permissions.MANAGE_PEMBUKUAN
         )
@@ -34,8 +33,11 @@ export default async function(req: Request, url: URL, user_info: user_session_in
     const penjualan_id = Number(user_input.get("penjualan_id"));
 
     if (
-        Number.isNaN(penjualan_id)
+        Number.isNaN(penjualan_id) || !penjualan_id
     ) return new Response("Bad Request", {status: 400});
+
+    const db = global.database;
+    const { penjualan_item } = global.schema;
 
     const res = await db
         .select({
@@ -48,7 +50,7 @@ export default async function(req: Request, url: URL, user_info: user_session_in
             nama_barang: penjualan_item.nama_barang
         })
         .from(penjualan_item)
-    .where(eq(penjualan_item.penjualan_id, penjualan_id));
+        .where(and(eq(penjualan_item.penjualan_id, penjualan_id), inArray(penjualan_item.toko_id, ctx.allowed_toko_ids)));
 
     return new Response(JSON.stringify(res), {status: 200});
 }

@@ -1,0 +1,14 @@
+/.git
+/.env
+/.env.*
+/node_modules
+/frontend/node_modules
+/frontend/dist
+/frontend/setup/node_modules
+/dist
+/database/*.db
+/database/*.db-*
+/profile_img/*
+/cert/*
+/screenshots
+/scripts

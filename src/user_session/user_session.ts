@@ -26,7 +26,9 @@ export interface user_session_interface {
 
 export interface user_session_interface {
     user_id: number,
-    role_id: number
+    role_id: number,
+    active_toko_id: number,
+    token?: string
 }
 
 export class user_session {
@@ -44,7 +46,7 @@ export class user_session {
         this.schema = global.schema;
     }
 
-    async add(user_id: number, role_id: number): Promise<string | false> {
+    async add(user_id: number, role_id: number, active_toko_id: number = 1): Promise<string | false> {
         for (let a = 0; a < 100; a++) { // 100x tries
             const token = generate_hex(this.id_length);
             const [row] = await this.db
@@ -62,6 +64,7 @@ export class user_session {
                     .values({
                         user_id,
                         role_id,
+                        active_toko_id,
                         token,
                         created_ms: now,
                         expired_ms: now + this.expired_ms,
@@ -80,6 +83,7 @@ export class user_session {
             .select({
                 user_id: this.schema.user_sessions.user_id,
                 role_id: this.schema.user_sessions.role_id,
+                active_toko_id: this.schema.user_sessions.active_toko_id,
                 is_active: this.schema.user_sessions.is_active,
                 expired_ms: this.schema.user_sessions.expired_ms
             })
@@ -111,7 +115,19 @@ export class user_session {
                 .where(eq(this.schema.user_sessions.token, token));
             }
         }
-        return row ?? false;
+        return {
+            user_id: Number(row.user_id),
+            role_id: Number(row.role_id),
+            active_toko_id: Number(row.active_toko_id || 0),
+            token
+        };
+    }
+
+    async set_active_toko(token: string, toko_id: number): Promise<void> {
+        await this.db
+            .update(this.schema.user_sessions)
+            .set({ active_toko_id: toko_id })
+            .where(eq(this.schema.user_sessions.token, token));
     }
 
     async get_ids_by_userid(userid: number): Promise<string[]> {
